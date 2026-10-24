@@ -7,7 +7,7 @@ import javax.swing.*;
 /**
  * Main entry point for JSSH - Java SSH Client
  */
-public class Main {
+public class JSSHMain {
     
     public static void main(String[] args) {
         // Set system look and feel

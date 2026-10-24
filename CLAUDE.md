@@ -6,7 +6,7 @@ Guidance for AI assistants working in this repository.
 
 JSSH — a Swing GUI SSH client built on Apache MINA SSHD. Single Maven module,
 ~9k lines of Java. GUI app (no server component). Entry point:
-`io.xlogistx.jssh.Main`.
+`io.xlogistx.jssh.JSSHMain`.
 
 ## Build, run, test
 

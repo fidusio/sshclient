@@ -1,7 +1,8 @@
 # How to Use JSSH
 
-JSSH is a GUI SSH client. This guide covers connecting, transferring files,
-tunneling ports, X11 forwarding, and managing keys.
+JSSH is a GUI SSH client. This guide covers connecting, working in the
+terminal, adjusting text size, transferring files, tunneling ports, X11
+forwarding, and managing keys.
 
 ## Connecting to a server
 
@@ -45,7 +46,38 @@ or `user@[ipv6]:port`, then prompts for a password.
   precedence over the menu mnemonics (use the mouse or F10 for the menus).
 - **Ctrl+C** copies when text is selected, otherwise sends an interrupt.
 - **Shift+PageUp / PageDown** scrolls through history.
+- **Font size:** **Ctrl+Plus** / **Ctrl+Minus** / **Ctrl+0** zoom the terminal
+  text (see *Text size* below).
 - Resize the window to resize the remote terminal.
+
+## Text size
+
+JSSH has two independent text sizes.
+
+### Terminal zoom
+
+- **Ctrl+Plus** / **Ctrl+Minus** zoom in and out, **Ctrl+0** restores the
+  default, and **Ctrl+mouse wheel** also zooms. The same items are under
+  **View → Zoom In / Zoom Out / Reset Zoom**.
+- The terminal is re-fitted to the window, so a bigger font means fewer columns
+  and rows, and the remote shell is told the new size.
+- Zoom applies to the current terminal only and is not saved.
+
+### Control text size (menus, buttons, labels, dialogs)
+
+- Use the **Aa** spinner at the right end of the toolbar (in a detached window
+  it sits at the right of the status bar), or **View → Control Text Size →
+  Larger / Smaller / Reset**.
+- The value is the text size in points, from 8 to 32. **Reset** returns to the
+  look and feel's own size. The spinner itself keeps its size so it stays usable
+  at any setting.
+- The change applies at once to every open window and to dialogs opened later.
+  The terminal text is not affected; use the zoom above for that.
+- There is deliberately no keyboard shortcut: on Windows, Ctrl+Alt chords are
+  AltGr and would clash with typing on non-US keyboard layouts.
+- The size is remembered across runs in `~/.jssh/settings.properties`
+  (key `ui.font.size`). Delete the key or the file to start from the default
+  again.
 
 ## Tabs, detach, and clone
 
@@ -119,7 +151,13 @@ and is not carried into cloned sessions.
 | Ctrl+Shift+C   | Clone session / copy in terminal      |
 | Ctrl+Shift+V   | Paste in terminal                     |
 | Ctrl+C         | Copy selection / interrupt            |
+| Ctrl+Plus      | Zoom in (bigger terminal font)        |
+| Ctrl+Minus     | Zoom out (smaller terminal font)      |
+| Ctrl+0         | Reset terminal font size              |
 | Ctrl+Q         | Exit                                  |
+
+The control text size (menus, buttons, dialogs) has no shortcut; use the **Aa**
+spinner or **View → Control Text Size**.
 
 ## Troubleshooting
 
@@ -131,3 +169,7 @@ and is not carried into cloned sessions.
   old entry; if not, it could indicate a man-in-the-middle — do not accept.
 - **X11: no window appears** — confirm `X11Forwarding yes` on the server, that a
   local X server is running, and that `echo $DISPLAY` in the session is set.
+- **Menus and dialogs too small or too large** (e.g. on a high-DPI screen) —
+  turn the **Aa** spinner on the toolbar, or **View → Control Text Size →
+  Reset** to go back to the default. If the window opens with an odd size,
+  remove `ui.font.size` from `~/.jssh/settings.properties`.

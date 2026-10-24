@@ -1,6 +1,6 @@
 package io.xlogistx.jssh.config;
 
-import org.zoxweb.shared.app.AppVersionDAO;
+import org.zoxweb.shared.app.AppVersion;
 
 import java.awt.Color;
 import java.io.InputStream;
@@ -20,7 +20,7 @@ public final class JSSHConst {
     public static final String APP_NAME = "JSSH - Java SSH Client";
 
     /** Application version - loaded from Maven-filtered properties file */
-    public static final AppVersionDAO VERSION;
+    public static final AppVersion VERSION;
 
     // Static initializer to load version from properties file
     static {
@@ -34,7 +34,7 @@ public final class JSSHConst {
         } catch (Exception e) {
             // Use fallback version if properties file not found
         }
-        VERSION = new AppVersionDAO("JSSHClient::" + version);
+        VERSION = new AppVersion("JSSHClient::" + version);
     }
 
     // ============================================
@@ -96,6 +96,18 @@ public final class JSSHConst {
     /** Default character height in pixels */
     public static final int DEFAULT_CHAR_HEIGHT = 16;
 
+    /** Default terminal font size in points */
+    public static final int DEFAULT_FONT_SIZE = 14;
+
+    /** Smallest terminal font size reachable with zoom out (points) */
+    public static final int MIN_FONT_SIZE = 6;
+
+    /** Largest terminal font size reachable with zoom in (points) */
+    public static final int MAX_FONT_SIZE = 72;
+
+    /** Points added/removed per zoom step */
+    public static final int FONT_SIZE_STEP = 1;
+
     /** Maximum scrollback lines */
     public static final int MAX_SCROLLBACK_LINES = 10000;
 
@@ -138,6 +150,9 @@ public final class JSSHConst {
 
     /** Known hosts file name */
     public static final String KNOWN_HOSTS_FILE = "known_hosts";
+
+    /** Application settings file name (control text size, ...), under {@link #CONFIG_DIR} */
+    public static final String SETTINGS_FILE = "settings.properties";
 
     /** Default Ed25519 key path (relative to home) */
     public static final String DEFAULT_KEY_ED25519 = ".ssh/id_ed25519";

@@ -1,5 +1,8 @@
 package io.xlogistx.jssh.ui;
 
+import io.xlogistx.gui.FontSizeWidget;
+import io.xlogistx.gui.UIFontSize;
+import io.xlogistx.jssh.config.AppSettings;
 import io.xlogistx.jssh.config.JSSHConst;
 import io.xlogistx.jssh.config.KnownHostsManager;
 import io.xlogistx.jssh.sftp.SFTPPanel;
@@ -22,12 +25,25 @@ public class MainFrame extends JFrame {
     private JTabbedPane tabbedPane;
     private final List<SessionTab> sessions = new ArrayList<>();
     private JLabel statusLabel;
+    private final AppSettings settings;
 
     public MainFrame() {
         super(JSSHConst.APP_NAME);
         setDefaultCloseOperation(JFrame.DO_NOTHING_ON_CLOSE);
         setSize(JSSHConst.MAIN_WINDOW_WIDTH, JSSHConst.MAIN_WINDOW_HEIGHT);
         setLocationRelativeTo(null);
+
+        // Control text size: restore the remembered size before any control exists
+        // (new components pick it up from the look and feel), remember every change.
+        settings = new AppSettings();
+        float textSize = settings.getUIFontSize(-1f);
+        if (textSize > 0 && Math.abs(textSize - UIFontSize.get()) > 0.01f) {
+            UIFontSize.apply(textSize);
+        }
+        UIFontSize.addListener(size -> {
+            settings.setUIFontSize(size);
+            settings.save();
+        });
 
         initUI();
         initMenuBar();
@@ -86,6 +102,10 @@ public class MainFrame extends JFrame {
         JButton tunnelBtn = new JButton("Tunnels");
         tunnelBtn.addActionListener(e -> showTunnelDialog());
         toolbar.add(tunnelBtn);
+
+        // Control text size spinner at the far end, like the PDF viewer's toolbar
+        toolbar.add(Box.createHorizontalGlue());
+        toolbar.add(new FontSizeWidget());
 
         add(toolbar, BorderLayout.NORTH);
     }
@@ -155,6 +175,14 @@ public class MainFrame extends JFrame {
         editMenu.add(clearItem);
 
         menuBar.add(editMenu);
+
+        // View menu
+        JMenu viewMenu = new JMenu("View");
+        viewMenu.setMnemonic(KeyEvent.VK_V);
+        addZoomItems(viewMenu, this::getCurrentTerminal);
+        viewMenu.addSeparator();
+        addTextSizeItems(viewMenu);
+        menuBar.add(viewMenu);
 
         // Tools menu
         JMenu toolsMenu = new JMenu("Tools");
@@ -757,6 +785,73 @@ public class MainFrame extends JFrame {
         }
     }
 
+    /** @return the terminal of the selected tab, or {@code null} if there is none */
+    private TerminalPanel getCurrentTerminal() {
+        SessionTab tab = getCurrentSession();
+        return tab != null ? tab.getTerminal() : null;
+    }
+
+    /**
+     * Add "Zoom In" (Ctrl+Plus), "Zoom Out" (Ctrl+Minus) and "Reset Zoom" (Ctrl+0)
+     * items to a View menu. The terminal is resolved at click time via
+     * {@code terminalSupplier} so the same code serves the main window (current
+     * tab) and detached windows (their single session). When a terminal has
+     * focus it handles these chords itself and consumes the event, so the
+     * accelerators only fire while focus is elsewhere (e.g. the SFTP pane).
+     */
+    static void addZoomItems(JMenu viewMenu, java.util.function.Supplier<TerminalPanel> terminalSupplier) {
+        JMenuItem zoomInItem = new JMenuItem("Zoom In", KeyEvent.VK_I);
+        zoomInItem.setAccelerator(KeyStroke.getKeyStroke(KeyEvent.VK_EQUALS, InputEvent.CTRL_DOWN_MASK));
+        zoomInItem.addActionListener(e -> {
+            TerminalPanel t = terminalSupplier.get();
+            if (t != null) t.increaseFontSize();
+        });
+        viewMenu.add(zoomInItem);
+
+        JMenuItem zoomOutItem = new JMenuItem("Zoom Out", KeyEvent.VK_O);
+        zoomOutItem.setAccelerator(KeyStroke.getKeyStroke(KeyEvent.VK_MINUS, InputEvent.CTRL_DOWN_MASK));
+        zoomOutItem.addActionListener(e -> {
+            TerminalPanel t = terminalSupplier.get();
+            if (t != null) t.decreaseFontSize();
+        });
+        viewMenu.add(zoomOutItem);
+
+        JMenuItem zoomResetItem = new JMenuItem("Reset Zoom", KeyEvent.VK_R);
+        zoomResetItem.setAccelerator(KeyStroke.getKeyStroke(KeyEvent.VK_0, InputEvent.CTRL_DOWN_MASK));
+        zoomResetItem.addActionListener(e -> {
+            TerminalPanel t = terminalSupplier.get();
+            if (t != null) t.resetFontSize();
+        });
+        viewMenu.add(zoomResetItem);
+    }
+
+    /**
+     * Add a "Control Text Size" submenu (Larger / Smaller / Reset) that drives
+     * {@link UIFontSize}: the size of menus, buttons, labels and fields in every
+     * window, as opposed to the terminal zoom above. The items carry no
+     * accelerators on purpose: Ctrl+Alt chords are AltGr on Windows and would
+     * fire while a user types a closing brace or an at-sign on a non-US layout.
+     */
+    static void addTextSizeItems(JMenu viewMenu) {
+        JMenu textSize = new JMenu("Control Text Size");
+        textSize.setMnemonic(KeyEvent.VK_T);
+        textSize.setToolTipText(FontSizeWidget.TIP);
+
+        JMenuItem larger = new JMenuItem("Larger", KeyEvent.VK_L);
+        larger.addActionListener(e -> UIFontSize.larger());
+        textSize.add(larger);
+
+        JMenuItem smaller = new JMenuItem("Smaller", KeyEvent.VK_S);
+        smaller.addActionListener(e -> UIFontSize.smaller());
+        textSize.add(smaller);
+
+        JMenuItem reset = new JMenuItem("Reset", KeyEvent.VK_R);
+        reset.addActionListener(e -> UIFontSize.reset());
+        textSize.add(reset);
+
+        viewMenu.add(textSize);
+    }
+
     /**
      * Set the status bar text, marshaling to the EDT if called from another thread.
      */
@@ -1193,6 +1288,7 @@ public class MainFrame extends JFrame {
             statusBar.setBorder(BorderFactory.createLoweredBevelBorder());
             statusLabel = new JLabel(" " + session.getTitle());
             statusBar.add(statusLabel, BorderLayout.WEST);
+            statusBar.add(new FontSizeWidget(), BorderLayout.EAST); // no toolbar here: the knob lives in the status bar
             add(statusBar, BorderLayout.SOUTH);
 
             // Focus terminal
@@ -1281,6 +1377,11 @@ public class MainFrame extends JFrame {
             toggleSftpItem.setAccelerator(KeyStroke.getKeyStroke(KeyEvent.VK_F, InputEvent.CTRL_DOWN_MASK));
             toggleSftpItem.addActionListener(e -> toggleSFTP());
             viewMenu.add(toggleSftpItem);
+
+            viewMenu.addSeparator();
+            addZoomItems(viewMenu, () -> session.getTerminal());
+            viewMenu.addSeparator();
+            addTextSizeItems(viewMenu);
 
             menuBar.add(viewMenu);
 

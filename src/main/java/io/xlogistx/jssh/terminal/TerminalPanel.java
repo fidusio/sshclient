@@ -136,18 +136,9 @@ public class TerminalPanel extends JPanel implements KeyListener, MouseListener,
         // Try to find a good monospace font with Unicode support
         Font terminalFont = findTerminalFont();
         setFont(terminalFont);
-        
-        // Calculate char dimensions
-        FontMetrics fm = getFontMetrics(getFont());
-        charWidth = fm.charWidth('M');
-        charHeight = fm.getHeight();
-        
-        // Ensure minimum size
-        if (charWidth < 1) charWidth = JSSHConst.DEFAULT_CHAR_WIDTH;
-        if (charHeight < 1) charHeight = JSSHConst.DEFAULT_CHAR_HEIGHT;
 
-        setPreferredSize(new Dimension(cols * charWidth, rows * charHeight));
-        setMinimumSize(new Dimension(JSSHConst.MIN_TERMINAL_COLS * charWidth, JSSHConst.MIN_TERMINAL_ROWS * charHeight));
+        // Calculate char dimensions and the preferred/minimum size from the font
+        updateCharMetrics();
         setFocusable(true);
         
         // Disable Tab focus traversal - we want Tab to go to the terminal
@@ -203,16 +194,108 @@ public class TerminalPanel extends JPanel implements KeyListener, MouseListener,
         
         for (String fontName : preferredFonts) {
             if (availableFonts.contains(fontName)) {
-                Font font = new Font(fontName, Font.PLAIN, 14);
+                Font font = new Font(fontName, Font.PLAIN, JSSHConst.DEFAULT_FONT_SIZE);
                 // Verify the font can display box-drawing characters
                 if (font.canDisplay('─') && font.canDisplay('│') && font.canDisplay('┌')) {
                     return font;
                 }
             }
         }
-        
+
         // Fallback to Java's default monospace
-        return new Font(Font.MONOSPACED, Font.PLAIN, 14);
+        return new Font(Font.MONOSPACED, Font.PLAIN, JSSHConst.DEFAULT_FONT_SIZE);
+    }
+
+    /**
+     * Recompute the cell size from the current font and update the preferred and
+     * minimum sizes accordingly. Called from the constructor and after a zoom.
+     */
+    private void updateCharMetrics() {
+        FontMetrics fm = getFontMetrics(getFont());
+        charWidth = fm.charWidth('M');
+        charHeight = fm.getHeight();
+
+        // Ensure minimum size
+        if (charWidth < 1) charWidth = JSSHConst.DEFAULT_CHAR_WIDTH;
+        if (charHeight < 1) charHeight = JSSHConst.DEFAULT_CHAR_HEIGHT;
+
+        setPreferredSize(new Dimension(cols * charWidth, rows * charHeight));
+        setMinimumSize(new Dimension(JSSHConst.MIN_TERMINAL_COLS * charWidth, JSSHConst.MIN_TERMINAL_ROWS * charHeight));
+    }
+
+    // ---- Font size (zoom) -------------------------------------------------
+
+    /**
+     * Clamp a requested font size to the supported range. Pure helper so the
+     * zoom arithmetic can be unit-tested headless.
+     */
+    static int clampFontSize(int size) {
+        return Math.max(JSSHConst.MIN_FONT_SIZE, Math.min(JSSHConst.MAX_FONT_SIZE, size));
+    }
+
+    /**
+     * Compute the font size after {@code steps} zoom steps (positive = larger,
+     * negative = smaller) from {@code current}, clamped to the supported range.
+     */
+    static int zoomedFontSize(int current, int steps) {
+        return clampFontSize(current + steps * JSSHConst.FONT_SIZE_STEP);
+    }
+
+    /** @return the current terminal font size in points */
+    public int getFontSize() {
+        return getFont().getSize();
+    }
+
+    /**
+     * Change the terminal font size. The cell size is recomputed and, when the
+     * panel is already laid out, the terminal is re-fitted to the space it has
+     * (so a bigger font means fewer columns/rows and the remote is told via
+     * {@link TerminalListener#onResize}). No-op if the size is unchanged after
+     * clamping.
+     */
+    public void setFontSize(int size) {
+        int newSize = clampFontSize(size);
+        if (newSize == getFont().getSize()) {
+            return;
+        }
+        setFont(getFont().deriveFont((float) newSize));
+        updateCharMetrics();
+        fitToCurrentBounds();
+        revalidate();
+        repaint();
+    }
+
+    /** Zoom in by one step (Ctrl+Plus). */
+    public void increaseFontSize() {
+        setFontSize(zoomedFontSize(getFontSize(), 1));
+    }
+
+    /** Zoom out by one step (Ctrl+Minus). */
+    public void decreaseFontSize() {
+        setFontSize(zoomedFontSize(getFontSize(), -1));
+    }
+
+    /** Restore the default font size (Ctrl+0). */
+    public void resetFontSize() {
+        setFontSize(JSSHConst.DEFAULT_FONT_SIZE);
+    }
+
+    /**
+     * Re-fit cols/rows to the pixel size the panel currently occupies. Before the
+     * panel has been laid out (width/height 0) the grid is left alone and the
+     * container's layout will size it from the new preferred size.
+     */
+    private void fitToCurrentBounds() {
+        int w = getWidth();
+        int h = getHeight();
+        if (w <= 0 || h <= 0) {
+            return;
+        }
+        int newCols = w / charWidth;
+        int newRows = h / charHeight;
+        if (newCols >= JSSHConst.MIN_RESIZE_COLS && newRows >= JSSHConst.MIN_RESIZE_ROWS) {
+            resize(newCols, newRows);
+        }
     }
     
     private void initScreen() {
@@ -1382,6 +1465,34 @@ public class TerminalPanel extends JPanel implements KeyListener, MouseListener,
     }
 
     /**
+     * Decode a font-zoom chord: Ctrl+Plus / Ctrl+= / Ctrl+numpad-Add zoom in,
+     * Ctrl+Minus / Ctrl+numpad-Subtract zoom out, Ctrl+0 / Ctrl+numpad-0 reset.
+     * Shift is allowed (Ctrl+Shift+= is how '+' is typed on a US layout).
+     *
+     * @return +1 (zoom in), -1 (zoom out), 0 (reset), or {@code null} when the
+     *         event is not a zoom chord (including AltGr, which types characters)
+     */
+    static Integer zoomSteps(KeyEvent e) {
+        if (!e.isControlDown() || isAltGr(e) || e.isMetaDown()) {
+            return null;
+        }
+        switch (e.getKeyCode()) {
+            case KeyEvent.VK_PLUS:
+            case KeyEvent.VK_EQUALS:
+            case KeyEvent.VK_ADD:
+                return 1;
+            case KeyEvent.VK_MINUS:
+            case KeyEvent.VK_SUBTRACT:
+                return -1;
+            case KeyEvent.VK_0:
+            case KeyEvent.VK_NUMPAD0:
+                return 0;
+            default:
+                return null;
+        }
+    }
+
+    /**
      * Alt+&lt;printable key&gt; without Ctrl/AltGr/Meta is a Meta chord. Returns
      * the ESC-prefixed sequence to send, or {@code null} if the event is not one.
      * Letters follow Shift; other keys are sent as the key event reports them.
@@ -1539,6 +1650,18 @@ public class TerminalPanel extends JPanel implements KeyListener, MouseListener,
         // A plain Ctrl chord: not AltGr (Ctrl+Alt on Windows), which types a character
         boolean ctrl = e.isControlDown() && !isAltGr(e);
 
+        // Font zoom: Ctrl+Plus / Ctrl+Minus / Ctrl+0 (main keyboard and numpad)
+        Integer zoom = zoomSteps(e);
+        if (zoom != null) {
+            if (zoom == 0) {
+                resetFontSize();
+            } else {
+                setFontSize(zoomedFontSize(getFontSize(), zoom));
+            }
+            e.consume();
+            return;
+        }
+
         // Handle Ctrl+Shift+C for copy (always copy)
         if (ctrl && e.isShiftDown() && keyCode == KeyEvent.VK_C) {
             copySelection();
@@ -1682,8 +1805,20 @@ public class TerminalPanel extends JPanel implements KeyListener, MouseListener,
     @Override
     public void mouseWheelMoved(MouseWheelEvent e) {
         int notches = e.getWheelRotation();
+
+        // Ctrl+wheel zooms the font, like browsers and most terminal emulators
+        if (e.isControlDown() && !e.isAltDown()) {
+            if (notches < 0) {
+                increaseFontSize();
+            } else if (notches > 0) {
+                decreaseFontSize();
+            }
+            e.consume();
+            return;
+        }
+
         int scrollAmount = 3;  // Lines to scroll per notch
-        
+
         if (notches < 0) {
             // Scroll up (back in history)
             scrollOffset = Math.min(scrollOffset + scrollAmount, scrollbackChars.size());
