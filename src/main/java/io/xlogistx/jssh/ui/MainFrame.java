@@ -27,8 +27,31 @@ public class MainFrame extends JFrame {
     private JLabel statusLabel;
     private final AppSettings settings;
 
+    // true when JSSH owns the JVM (launched via JSSHMain): closing the main
+    // window ends the process. false when embedded in a host application:
+    // closing only releases JSSH's own sessions and windows.
+    private final boolean standalone;
+    // Windows this frame opened that are not Swing-owned by it (detached and
+    // cloned sessions, SFTP browsers) so shutdown() can close them too
+    private final java.util.Set<Window> childWindows = new java.util.LinkedHashSet<>();
+    // Control text size of JSSH's windows: the whole application's when
+    // standalone, JSSH's own windows only when embedded
+    final JSSHFontSize fontSize;
+    private boolean shutDown = false;
+
+    /** Embedded use: closing the window never terminates the JVM. */
     public MainFrame() {
+        this(false);
+    }
+
+    /**
+     * @param standalone true if JSSH is the application (exit the JVM when the
+     *                   main window closes); false when hosted by another
+     *                   application (clean shutdown only, the JVM keeps running)
+     */
+    public MainFrame(boolean standalone) {
         super(JSSHConst.APP_NAME);
+        this.standalone = standalone;
         setDefaultCloseOperation(JFrame.DO_NOTHING_ON_CLOSE);
         setSize(JSSHConst.MAIN_WINDOW_WIDTH, JSSHConst.MAIN_WINDOW_HEIGHT);
         setLocationRelativeTo(null);
@@ -36,17 +59,12 @@ public class MainFrame extends JFrame {
         // Control text size: restore the remembered size before any control exists
         // (new components pick it up from the look and feel), remember every change.
         settings = new AppSettings();
-        float textSize = settings.getUIFontSize(-1f);
-        if (textSize > 0 && Math.abs(textSize - UIFontSize.get()) > 0.01f) {
-            UIFontSize.apply(textSize);
-        }
-        UIFontSize.addListener(size -> {
-            settings.setUIFontSize(size);
-            settings.save();
-        });
+        fontSize = new JSSHFontSize(!standalone, settings);
 
         initUI();
         initMenuBar();
+        // Embedded: bring this window (only) to JSSH's remembered text size
+        fontSize.register(this);
 
         addWindowListener(new WindowAdapter() {
             @Override
@@ -105,7 +123,7 @@ public class MainFrame extends JFrame {
 
         // Control text size spinner at the far end, like the PDF viewer's toolbar
         toolbar.add(Box.createHorizontalGlue());
-        toolbar.add(new FontSizeWidget());
+        toolbar.add(fontSize.newWidget(this));
 
         add(toolbar, BorderLayout.NORTH);
     }
@@ -160,13 +178,7 @@ public class MainFrame extends JFrame {
         JMenu editMenu = new JMenu("Edit");
         editMenu.setMnemonic(KeyEvent.VK_E);
 
-        JMenuItem copyItem = new JMenuItem("Copy", KeyEvent.VK_C);
-        copyItem.setAccelerator(KeyStroke.getKeyStroke(KeyEvent.VK_C, InputEvent.CTRL_DOWN_MASK));
-        editMenu.add(copyItem);
-
-        JMenuItem pasteItem = new JMenuItem("Paste", KeyEvent.VK_P);
-        pasteItem.setAccelerator(KeyStroke.getKeyStroke(KeyEvent.VK_V, InputEvent.CTRL_DOWN_MASK));
-        editMenu.add(pasteItem);
+        addCopyPasteItems(editMenu, this::getCurrentTerminal);
 
         editMenu.addSeparator();
 
@@ -181,7 +193,7 @@ public class MainFrame extends JFrame {
         viewMenu.setMnemonic(KeyEvent.VK_V);
         addZoomItems(viewMenu, this::getCurrentTerminal);
         viewMenu.addSeparator();
-        addTextSizeItems(viewMenu);
+        addTextSizeItems(viewMenu, fontSize);
         menuBar.add(viewMenu);
 
         // Tools menu
@@ -224,9 +236,32 @@ public class MainFrame extends JFrame {
     }
 
     public void showConnectDialog() {
+        showConnectDialog(null, 0, null);
+    }
+
+    /**
+     * Show the Connect dialog pre-filled with an endpoint (the launch path used
+     * by {@link io.xlogistx.jssh.JSSHMain#open(String, int)}); the user supplies
+     * the credentials and connects. Blocks until the dialog closes.
+     *
+     * @param host host to pre-fill, or {@code null} for an empty dialog
+     * @param port port to pre-fill; ignored unless within 1..65535
+     * @param user user name to pre-fill, or {@code null} for the default
+     */
+    public void showConnectDialog(String host, int port, String user) {
         ConnectDialog dialog = new ConnectDialog(this);
+        if (host != null && !host.trim().isEmpty()) {
+            dialog.setQuickConnect(host.trim(),
+                    port >= JSSHConst.MIN_PORT && port <= JSSHConst.MAX_PORT ? port : 0, user);
+        }
+        fontSize.registerPacked(dialog);
         dialog.setVisible(true);
 
+        if (dialog.isConnected() && shutDown) {
+            // The window was closed while the dialog was up
+            dialog.getSessionTab().close();
+            return;
+        }
         if (dialog.isConnected()) {
             SessionTab tab = dialog.getSessionTab();
             addSession(tab);
@@ -338,6 +373,11 @@ public class MainFrame extends JFrame {
         openSession(this, spec, username + "@" + host,
                 () -> statusLabel.setText(" Disconnected"),
                 tab -> {
+                    if (shutDown) {
+                        // The frame was closed while the connect was in flight
+                        tab.close();
+                        return;
+                    }
                     addSession(tab);
                     statusLabel.setText(" Connected to " + host);
                 },
@@ -543,7 +583,7 @@ public class MainFrame extends JFrame {
                     onSuccess.accept(tab);
                 } catch (Exception e) {
                     if (conn != null) {
-                        conn.close();
+                        conn.closeAsync();
                     }
                     Throwable cause = (e instanceof java.util.concurrent.ExecutionException && e.getCause() != null)
                             ? e.getCause() : e;
@@ -599,7 +639,8 @@ public class MainFrame extends JFrame {
                 InputStream in = shell.getInvertedOut();
                 int n;
                 while ((n = in.read(buf)) >= 0) {
-                    final byte[] data = buf.clone();
+                    // Copy only what arrived (often a few bytes), not the whole buffer
+                    final byte[] data = java.util.Arrays.copyOf(buf, n);
                     final int len = n;
                     SwingUtilities.invokeLater(() -> terminal.write(data, 0, len));
                 }
@@ -652,6 +693,8 @@ public class MainFrame extends JFrame {
         tabbedPane.addTab(null, tab.getPanel());
         tabbedPane.setTabComponentAt(tabbedPane.getTabCount() - 1, tabPanel);
         tabbedPane.setSelectedIndex(tabbedPane.getTabCount() - 1);
+        // The new tab's controls did not exist when the window was sized
+        fontSize.refresh(this);
 
         // Set up terminal listener
         tab.getTerminal().setTerminalListener(new TerminalPanel.TerminalListener() {
@@ -699,7 +742,7 @@ public class MainFrame extends JFrame {
             tabbedPane.removeTabAt(index);
 
             // Create detached window
-            DetachedSessionFrame detachedFrame = new DetachedSessionFrame(tab);
+            DetachedSessionFrame detachedFrame = new DetachedSessionFrame(this, tab);
             detachedFrame.setVisible(true);
 
             statusLabel.setText(" Session detached: " + tab.getTitle());
@@ -749,8 +792,13 @@ public class MainFrame extends JFrame {
 
         openSession(this, spec, spec.username + "@" + host + " (clone)", null,
                 tab -> {
+                    if (shutDown) {
+                        // The frame was closed while the clone was in flight
+                        tab.close();
+                        return;
+                    }
                     // Open in detached frame
-                    DetachedSessionFrame detachedFrame = new DetachedSessionFrame(tab);
+                    DetachedSessionFrame detachedFrame = new DetachedSessionFrame(this, tab);
                     detachedFrame.setVisible(true);
                     statusLabel.setText(" Cloned session: " + tab.getTitle());
                 },
@@ -773,7 +821,7 @@ public class MainFrame extends JFrame {
     private void disconnectCurrentSession() {
         SessionTab tab = getCurrentSession();
         if (tab != null) {
-            tab.getConnection().disconnect();
+            tab.getConnection().disconnectAsync();
             statusLabel.setText(" Disconnected");
         }
     }
@@ -826,6 +874,32 @@ public class MainFrame extends JFrame {
     }
 
     /**
+     * Add "Copy" (Ctrl+C) and "Paste" (Ctrl+V) items to an Edit menu, acting on
+     * the terminal resolved at click time (same pattern as
+     * {@link #addZoomItems}). A focused terminal handles these chords itself
+     * and consumes the event (Ctrl+C is also the interrupt key there), so the
+     * accelerators only fire while focus is elsewhere; the items exist for the
+     * mouse.
+     */
+    static void addCopyPasteItems(JMenu editMenu, java.util.function.Supplier<TerminalPanel> terminalSupplier) {
+        JMenuItem copyItem = new JMenuItem("Copy", KeyEvent.VK_C);
+        copyItem.setAccelerator(KeyStroke.getKeyStroke(KeyEvent.VK_C, InputEvent.CTRL_DOWN_MASK));
+        copyItem.addActionListener(e -> {
+            TerminalPanel t = terminalSupplier.get();
+            if (t != null) t.copySelectionToClipboard();
+        });
+        editMenu.add(copyItem);
+
+        JMenuItem pasteItem = new JMenuItem("Paste", KeyEvent.VK_P);
+        pasteItem.setAccelerator(KeyStroke.getKeyStroke(KeyEvent.VK_V, InputEvent.CTRL_DOWN_MASK));
+        pasteItem.addActionListener(e -> {
+            TerminalPanel t = terminalSupplier.get();
+            if (t != null) t.pasteFromClipboard();
+        });
+        editMenu.add(pasteItem);
+    }
+
+    /**
      * Add a "Control Text Size" submenu (Larger / Smaller / Reset) that drives
      * {@link UIFontSize}: the size of menus, buttons, labels and fields in every
      * window, as opposed to the terminal zoom above. The items carry no
@@ -833,20 +907,28 @@ public class MainFrame extends JFrame {
      * fire while a user types a closing brace or an at-sign on a non-US layout.
      */
     static void addTextSizeItems(JMenu viewMenu) {
+        addTextSizeItems(viewMenu, null);
+    }
+
+    /**
+     * @param fontSize the size the items drive: JSSH's own windows when it is
+     *                 scoped, the whole application otherwise (or when null)
+     */
+    static void addTextSizeItems(JMenu viewMenu, JSSHFontSize fontSize) {
         JMenu textSize = new JMenu("Control Text Size");
         textSize.setMnemonic(KeyEvent.VK_T);
         textSize.setToolTipText(FontSizeWidget.TIP);
 
         JMenuItem larger = new JMenuItem("Larger", KeyEvent.VK_L);
-        larger.addActionListener(e -> UIFontSize.larger());
+        larger.addActionListener(e -> { if (fontSize != null) fontSize.larger(); else UIFontSize.larger(); });
         textSize.add(larger);
 
         JMenuItem smaller = new JMenuItem("Smaller", KeyEvent.VK_S);
-        smaller.addActionListener(e -> UIFontSize.smaller());
+        smaller.addActionListener(e -> { if (fontSize != null) fontSize.smaller(); else UIFontSize.smaller(); });
         textSize.add(smaller);
 
         JMenuItem reset = new JMenuItem("Reset", KeyEvent.VK_R);
-        reset.addActionListener(e -> UIFontSize.reset());
+        reset.addActionListener(e -> { if (fontSize != null) fontSize.reset(); else UIFontSize.reset(); });
         textSize.add(reset);
 
         viewMenu.add(textSize);
@@ -890,11 +972,21 @@ public class MainFrame extends JFrame {
             sftpFrame.setSize(JSSHConst.SFTP_WINDOW_WIDTH, JSSHConst.SFTP_WINDOW_HEIGHT);
             sftpFrame.setLocationRelativeTo(this);
 
-            // Close SFTP client when window is closed
+            // Close SFTP client when window is closed - by the user (closing) or
+            // by shutdown() disposing it (closed); SFTPPanel.close() is idempotent
+            childWindows.add(sftpFrame);
+            fontSize.register(sftpFrame);
             sftpFrame.addWindowListener(new java.awt.event.WindowAdapter() {
                 @Override
                 public void windowClosing(java.awt.event.WindowEvent e) {
                     sftpPanel.close();
+                }
+
+                @Override
+                public void windowClosed(java.awt.event.WindowEvent e) {
+                    sftpPanel.close();
+                    childWindows.remove(sftpFrame);
+                    fontSize.unregister(sftpFrame);
                 }
             });
 
@@ -919,11 +1011,13 @@ public class MainFrame extends JFrame {
         }
 
         TunnelDialog dialog = new TunnelDialog(this, tab.getConnection());
+        fontSize.register(dialog);
         dialog.setVisible(true);
     }
 
     private void showKeyManager() {
         KeyManagerDialog dialog = new KeyManagerDialog(this);
+        fontSize.register(dialog);
         dialog.setVisible(true);
     }
 
@@ -1000,16 +1094,60 @@ public class MainFrame extends JFrame {
         dialog.getContentPane().add(scroll);
         dialog.pack();
         dialog.setLocationRelativeTo(this);
+        fontSize.registerPacked(dialog);
         dialog.setVisible(true);
     }
 
     private void exitApplication() {
-        // Close all sessions
+        shutdown();
+        if (standalone) {
+            System.exit(0);
+        }
+    }
+
+    /** @return true once {@link #shutdown()} has run; the frame cannot be reused */
+    public boolean isShutDown() {
+        return shutDown;
+    }
+
+    /** @return true if this frame terminates the JVM when it closes */
+    public boolean isStandalone() {
+        return standalone;
+    }
+
+    /**
+     * Clean application exit that leaves the JVM running: closes every session
+     * (tabs, detached and cloned windows), the SFTP browsers and this frame,
+     * and unregisters the global font-size listener. Safe to call more than
+     * once. A host application embedding JSSH calls this to close it; the
+     * standalone launcher follows it with {@code System.exit(0)}.
+     */
+    public void shutdown() {
+        if (shutDown) {
+            return;
+        }
+        shutDown = true;
+
+        fontSize.dispose();
+
+        // Detached / cloned session windows and SFTP browsers
+        for (Window w : new ArrayList<>(childWindows)) {
+            if (w instanceof DetachedSessionFrame) {
+                ((DetachedSessionFrame) w).closeSilently();
+            } else {
+                w.dispose();
+            }
+        }
+        childWindows.clear();
+
+        // Sessions still docked as tabs
         for (SessionTab tab : new ArrayList<>(sessions)) {
             tab.close();
         }
+        sessions.clear();
+        tabbedPane.removeAll();
+
         dispose();
-        System.exit(0);
     }
 
     /**
@@ -1043,6 +1181,9 @@ public class MainFrame extends JFrame {
         public SessionTab(SSHConnection connection, TerminalPanel terminal) {
             this.connection = connection;
             this.terminal = terminal;
+            // The terminal's font is its own (zoom); keep it out of a scoped
+            // control-text-size change
+            terminal.putClientProperty(UIFontSize.PINNED, Boolean.TRUE);
 
             panel = new JPanel(new BorderLayout());
             panel.setBackground(Color.BLACK);
@@ -1216,7 +1357,7 @@ public class MainFrame extends JFrame {
             }
             // Stop the blink timer so the panel (and its scrollback) can be GC'd
             terminal.dispose();
-            connection.close();
+            connection.closeAsync();
         }
     }
 
@@ -1230,10 +1371,23 @@ public class MainFrame extends JFrame {
         private SFTPPanel sftpPanel;
         private boolean sftpVisible = false;
         private JMenuItem toggleSftpItem;
+        // Main frame that closes this window on shutdown(); null if unowned
+        private final MainFrame owner;
+        // The owner's text size (shared by all JSSH windows); null if unowned
+        private final JSSHFontSize fontSize;
 
         public DetachedSessionFrame(SessionTab session) {
+            this(null, session);
+        }
+
+        public DetachedSessionFrame(MainFrame owner, SessionTab session) {
             super(session.getTitle());
             this.session = session;
+            this.owner = owner;
+            this.fontSize = owner != null ? owner.fontSize : null;
+            if (owner != null) {
+                owner.childWindows.add(this);
+            }
 
             setDefaultCloseOperation(JFrame.DO_NOTHING_ON_CLOSE);
             setSize(JSSHConst.MAIN_WINDOW_WIDTH, JSSHConst.MAIN_WINDOW_HEIGHT);
@@ -1248,6 +1402,10 @@ public class MainFrame extends JFrame {
                     closeWindow();
                 }
             });
+
+            if (fontSize != null) {
+                fontSize.register(this);
+            }
 
             // Update terminal listener to change this frame's title
             session.getTerminal().setTerminalListener(new TerminalPanel.TerminalListener() {
@@ -1288,7 +1446,7 @@ public class MainFrame extends JFrame {
             statusBar.setBorder(BorderFactory.createLoweredBevelBorder());
             statusLabel = new JLabel(" " + session.getTitle());
             statusBar.add(statusLabel, BorderLayout.WEST);
-            statusBar.add(new FontSizeWidget(), BorderLayout.EAST); // no toolbar here: the knob lives in the status bar
+            statusBar.add(fontSize != null ? fontSize.newWidget(this) : new FontSizeWidget(), BorderLayout.EAST); // no toolbar here: the knob lives in the status bar
             add(statusBar, BorderLayout.SOUTH);
 
             // Focus terminal
@@ -1320,6 +1478,7 @@ public class MainFrame extends JFrame {
                         sftpPanel.setOnClose(this::onSftpPanelClosed);
                     }
                     splitPane.setBottomComponent(sftpPanel);
+                    if (fontSize != null) fontSize.refresh(this);
                     splitPane.setDividerSize(8);
                     splitPane.setDividerLocation(0.5);
                     sftpVisible = true;
@@ -1351,7 +1510,7 @@ public class MainFrame extends JFrame {
 
             JMenuItem disconnectItem = new JMenuItem("Disconnect", KeyEvent.VK_D);
             disconnectItem.addActionListener(e -> {
-                session.getConnection().disconnect();
+                session.getConnection().disconnectAsync();
                 statusLabel.setText(" Disconnected");
             });
             fileMenu.add(disconnectItem);
@@ -1381,7 +1540,7 @@ public class MainFrame extends JFrame {
             viewMenu.addSeparator();
             addZoomItems(viewMenu, () -> session.getTerminal());
             viewMenu.addSeparator();
-            addTextSizeItems(viewMenu);
+            addTextSizeItems(viewMenu, fontSize);
 
             menuBar.add(viewMenu);
 
@@ -1397,6 +1556,9 @@ public class MainFrame extends JFrame {
 
             JMenu editMenu = new JMenu("Edit");
             editMenu.setMnemonic(KeyEvent.VK_E);
+
+            addCopyPasteItems(editMenu, () -> session.getTerminal());
+            editMenu.addSeparator();
 
             JMenuItem clearItem = new JMenuItem("Clear Screen");
             clearItem.addActionListener(e -> session.getTerminal().clear());
@@ -1417,6 +1579,7 @@ public class MainFrame extends JFrame {
             }
 
             TunnelDialog dialog = new TunnelDialog(this, session.getConnection());
+            if (fontSize != null) fontSize.register(dialog);
             dialog.setVisible(true);
         }
 
@@ -1442,7 +1605,12 @@ public class MainFrame extends JFrame {
 
             openSession(parentFrame, spec, spec.username + "@" + spec.host + " (clone)", null,
                     tab -> {
-                        DetachedSessionFrame detachedFrame = new DetachedSessionFrame(tab);
+                        if (owner != null && owner.shutDown) {
+                            // JSSH was closed while the clone was in flight
+                            tab.close();
+                            return;
+                        }
+                        DetachedSessionFrame detachedFrame = new DetachedSessionFrame(owner, tab);
                         detachedFrame.setVisible(true);
                         statusLabel.setText(" " + session.getTitle());
                     },
@@ -1462,12 +1630,21 @@ public class MainFrame extends JFrame {
                     JOptionPane.YES_NO_OPTION);
 
             if (result == JOptionPane.YES_OPTION) {
-                if (sftpPanel != null) {
-                    sftpPanel.close();
-                }
-                session.close();
-                dispose();
+                closeSilently();
             }
+        }
+
+        /** Close the session and this window without asking (also used by {@link MainFrame#shutdown()}). */
+        void closeSilently() {
+            if (sftpPanel != null) {
+                sftpPanel.close();
+            }
+            session.close();
+            if (owner != null) {
+                owner.childWindows.remove(this);
+                owner.fontSize.unregister(this);
+            }
+            dispose();
         }
     }
 }

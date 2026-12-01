@@ -978,8 +978,9 @@ public class SFTPPanel extends JPanel {
     private void browseRemoteDir() {
         if (!remoteReady()) return;
         // Create a dialog to browse remote directories
-        RemoteDirChooser chooser = new RemoteDirChooser(
-            SwingUtilities.getWindowAncestor(this), sftpClient, remotePath);
+        Window owner = SwingUtilities.getWindowAncestor(this);
+        RemoteDirChooser chooser = new RemoteDirChooser(owner, sftpClient, remotePath);
+        matchTextSize(owner, chooser);
         chooser.setVisible(true);
 
         String selected = chooser.getSelectedPath();
@@ -1116,11 +1117,32 @@ public class SFTPPanel extends JPanel {
         closed = true;
         SftpClient client = sftpClient;
         sftpClient = null;
-        try {
-            if (client != null) {
-                client.close();
-            }
-        } catch (IOException e) { }
+        if (client != null) {
+            // Closing the channel talks to the server; this is called from the
+            // Swing thread (window close), so do it in the background
+            SSHConnection.runInBackground(() -> {
+                try {
+                    client.close();
+                } catch (IOException e) { }
+            }, "jssh-sftp-close");
+        }
+    }
+
+    /**
+     * Give a dialog the control text size of the window it belongs to. When
+     * JSSH is embedded in another application its windows carry their own text
+     * size (the look and feel keeps the host's), so a dialog built here would
+     * otherwise open at the host's size. Does nothing when {@code owner}
+     * follows the application's size (standalone JSSH).
+     */
+    static void matchTextSize(Component owner, Component dialog) {
+        if (owner == null || dialog == null) {
+            return;
+        }
+        float size = io.xlogistx.gui.UIFontSize.get(owner);
+        if (Math.abs(size - io.xlogistx.gui.UIFontSize.get()) > 0.01f) {
+            io.xlogistx.gui.UIFontSize.apply(dialog, size);
+        }
     }
 
     // File item class

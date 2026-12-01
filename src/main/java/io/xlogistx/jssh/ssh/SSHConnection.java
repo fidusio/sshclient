@@ -4,22 +4,18 @@ import io.xlogistx.jssh.config.JSSHConst;
 import org.apache.sshd.client.SshClient;
 import org.apache.sshd.client.channel.ChannelShell;
 import org.apache.sshd.client.future.ConnectFuture;
-import org.apache.sshd.client.keyverifier.ServerKeyVerifier;
 import org.apache.sshd.client.session.ClientSession;
-import org.apache.sshd.common.forward.PortForwardingEventListener;
 import org.apache.sshd.common.session.SessionHeartbeatController;
 import org.apache.sshd.common.util.net.SshdSocketAddress;
 import org.apache.sshd.sftp.client.SftpClient;
 import org.apache.sshd.sftp.client.SftpClientFactory;
 import org.apache.sshd.common.forward.DefaultForwarderFactory;
 
-import org.apache.sshd.common.PropertyResolverUtils;
 import org.apache.sshd.common.session.Session;
 import org.apache.sshd.common.session.SessionListener;
 import org.apache.sshd.core.CoreModuleProperties;
 
 import java.io.*;
-import java.net.SocketAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -27,7 +23,6 @@ import java.security.KeyPair;
 import java.security.PublicKey;
 import java.time.Duration;
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
@@ -37,8 +32,91 @@ import java.util.concurrent.TimeUnit;
  */
 public class SSHConnection {
 
-    private SshClient client;
+    /** Ties a MINA session back to its SSHConnection (passed as the connect context). */
+    private static final org.apache.sshd.common.AttributeRepository.AttributeKey<SSHConnection> CONNECTION_KEY =
+            new org.apache.sshd.common.AttributeRepository.AttributeKey<>();
+    /** Per-session X11 bridge settings; only sessions that requested forwarding have one. */
+    private static final org.apache.sshd.common.AttributeRepository.AttributeKey<io.xlogistx.jssh.ssh.x11.X11ChannelFactory>
+            X11_FACTORY_KEY = new org.apache.sshd.common.AttributeRepository.AttributeKey<>();
+
+    /**
+     * The one MINA client shared by every connection in the JVM (one session
+     * per SSHConnection). Its I/O callbacks run on
+     * {@code TaskUtil.defaultTaskProcessor()} and its timers (heartbeats,
+     * timeouts) on {@code TaskUtil.defaultTaskScheduler()}, so no threads are
+     * created per connection. Created on first use and never stopped: the
+     * executors belong to the application, and MINA is told not to shut them
+     * down. Anything connection-specific (host-key verifier, X11 cookie) must
+     * live on the session, not on this client.
+     */
+    private static final class SharedClient {
+        static final SshClient INSTANCE = create();
+
+        private static SshClient create() {
+            SshClient c = SshClient.setUpDefaultClient();
+
+            // Shared application executors instead of MINA's per-client pools
+            final java.util.concurrent.ExecutorService ioExecutor =
+                    org.zoxweb.server.task.TaskUtil.defaultTaskProcessor();
+            c.setIoServiceFactoryFactory(new org.apache.sshd.common.io.nio2.Nio2ServiceFactoryFactory(
+                    () -> new org.apache.sshd.common.util.threads.NoCloseExecutor(ioExecutor)));
+            c.setScheduledExecutorService(org.zoxweb.server.task.TaskUtil.defaultTaskScheduler(), false);
+
+            // Configure keep-alive at client level
+            // Send heartbeat every 15 seconds to keep connection alive
+            CoreModuleProperties.HEARTBEAT_INTERVAL.set(c, Duration.ofSeconds(JSSHConst.HEARTBEAT_INTERVAL_SECONDS));
+            // No idle timeout - connection stays open until explicitly closed
+            CoreModuleProperties.IDLE_TIMEOUT.set(c, Duration.ZERO);
+            // No overall timeout
+            CoreModuleProperties.NIO2_READ_TIMEOUT.set(c, Duration.ZERO);
+
+            // Enable port forwarding - accept all forwarding requests
+            c.setForwarderFactory(DefaultForwarderFactory.INSTANCE);
+            c.setForwardingFilter(org.apache.sshd.server.forward.AcceptAllForwardingFilter.INSTANCE);
+
+            // Host key verification is delegated to the connection that owns the session
+            c.setServerKeyVerifier((session, remoteAddress, serverKey) -> {
+                SSHConnection conn = connectionOf(session);
+                return conn != null && conn.verifyServerKey(serverKey);
+            });
+
+            // Accept server-opened "x11" channels, but only on sessions that
+            // asked for X11 forwarding (they carry their own bridge settings)
+            List<org.apache.sshd.common.channel.ChannelFactory> factories = new ArrayList<>(c.getChannelFactories());
+            factories.removeIf(f -> io.xlogistx.jssh.ssh.x11.X11ChannelFactory.X11_CHANNEL_TYPE.equals(f.getName()));
+            factories.add(new org.apache.sshd.common.channel.ChannelFactory() {
+                @Override
+                public String getName() {
+                    return io.xlogistx.jssh.ssh.x11.X11ChannelFactory.X11_CHANNEL_TYPE;
+                }
+
+                @Override
+                public org.apache.sshd.common.channel.Channel createChannel(Session session) throws IOException {
+                    io.xlogistx.jssh.ssh.x11.X11ChannelFactory factory = session.getAttribute(X11_FACTORY_KEY);
+                    if (factory == null) {
+                        throw new IOException("X11 forwarding was not requested on this session");
+                    }
+                    return factory.createChannel(session);
+                }
+            });
+            c.setChannelFactories(factories);
+
+            c.start();
+            return c;
+        }
+    }
+
+    private static SSHConnection connectionOf(ClientSession session) {
+        org.apache.sshd.common.AttributeRepository context = session.getConnectionContext();
+        return context != null ? context.getAttribute(CONNECTION_KEY) : null;
+    }
+
+    private final SshClient client;
     private ClientSession session;
+    // In-flight connect, so close() can abort it; 'closed' makes a connect that
+    // completes after close() discard its session instead of leaking it
+    private volatile ConnectFuture pendingConnect;
+    private volatile boolean closed = false;
     private ChannelShell shellChannel;
 
     private String host;
@@ -94,61 +172,47 @@ public class SSHConnection {
     private ConnectionListener listener;
 
     public SSHConnection() {
-        client = SshClient.setUpDefaultClient();
+        client = SharedClient.INSTANCE;
+    }
 
-        // Configure keep-alive at client level
-        // Send heartbeat every 15 seconds to keep connection alive
-        CoreModuleProperties.HEARTBEAT_INTERVAL.set(client, Duration.ofSeconds(JSSHConst.HEARTBEAT_INTERVAL_SECONDS));
-        // No idle timeout - connection stays open until explicitly closed
-        CoreModuleProperties.IDLE_TIMEOUT.set(client, Duration.ZERO);
-        // No overall timeout
-        CoreModuleProperties.NIO2_READ_TIMEOUT.set(client, Duration.ZERO);
+    /**
+     * Host key check for this connection's session; called by the shared
+     * client's verifier on a MINA I/O thread.
+     */
+    private boolean verifyServerKey(PublicKey serverKey) {
+        // If no verifier is configured the key cannot be checked against known
+        // hosts - warn the user and let them decide instead of trusting blindly
+        final HostKeyVerifier verifier =
+                hostKeyVerifier != null ? hostKeyVerifier : this::confirmUnverifiedHostKey;
 
-        // Enable port forwarding - accept all forwarding requests
-        client.setForwarderFactory(DefaultForwarderFactory.INSTANCE);
-        client.setForwardingFilter(org.apache.sshd.server.forward.AcceptAllForwardingFilter.INSTANCE);
+        String keyType = getKeyType(serverKey);
+        String fingerprint = getFingerprint(serverKey);
 
-        // Set up host key verification
-        client.setServerKeyVerifier(new ServerKeyVerifier() {
-            @Override
-            public boolean verifyServerKey(ClientSession session, SocketAddress remoteAddress, PublicKey serverKey) {
-                // If no verifier is configured the key cannot be checked against known
-                // hosts - warn the user and let them decide instead of trusting blindly
-                final HostKeyVerifier verifier =
-                        hostKeyVerifier != null ? hostKeyVerifier : SSHConnection.this::confirmUnverifiedHostKey;
-
-                String keyType = getKeyType(serverKey);
-                String fingerprint = getFingerprint(serverKey);
-
-                // The verifier may block in a modal dialog for as long as the user
-                // likes; connect() pauses its timeout while this is in progress.
-                hostKeyPromptStart.set(System.nanoTime());
+        // The verifier may block in a modal dialog for as long as the user
+        // likes; connect() pauses its timeout while this is in progress.
+        hostKeyPromptStart.set(System.nanoTime());
+        try {
+            // Must run on EDT for Swing dialogs
+            if (javax.swing.SwingUtilities.isEventDispatchThread()) {
+                return verifier.verify(host, port, keyType, fingerprint, serverKey);
+            } else {
+                final java.util.concurrent.atomic.AtomicBoolean result =
+                        new java.util.concurrent.atomic.AtomicBoolean(false);
                 try {
-                    // Must run on EDT for Swing dialogs
-                    if (javax.swing.SwingUtilities.isEventDispatchThread()) {
-                        return verifier.verify(host, port, keyType, fingerprint, serverKey);
-                    } else {
-                        final java.util.concurrent.atomic.AtomicBoolean result =
-                                new java.util.concurrent.atomic.AtomicBoolean(false);
-                        try {
-                            javax.swing.SwingUtilities.invokeAndWait(() -> {
-                                result.set(verifier.verify(host, port, keyType, fingerprint, serverKey));
-                            });
-                        } catch (Exception e) {
-                            return false;
-                        }
-                        return result.get();
-                    }
-                } finally {
-                    long started = hostKeyPromptStart.getAndSet(0);
-                    if (started != 0) {
-                        hostKeyPromptTotal.addAndGet(System.nanoTime() - started);
-                    }
+                    javax.swing.SwingUtilities.invokeAndWait(() -> {
+                        result.set(verifier.verify(host, port, keyType, fingerprint, serverKey));
+                    });
+                } catch (Exception e) {
+                    return false;
                 }
+                return result.get();
             }
-        });
-
-        client.start();
+        } finally {
+            long started = hostKeyPromptStart.getAndSet(0);
+            if (started != 0) {
+                hostKeyPromptTotal.addAndGet(System.nanoTime() - started);
+            }
+        }
     }
 
     public void setHostKeyVerifier(HostKeyVerifier verifier) {
@@ -186,7 +250,14 @@ public class SSHConnection {
         this.host = host;
         this.port = port;
 
-        ConnectFuture connectFuture = client.connect(null, host, port);
+        if (closed) {
+            throw new IOException("Connection closed");
+        }
+
+        // The context lets the shared client's verifier find this connection
+        ConnectFuture connectFuture = client.connect(null, host, port,
+                org.apache.sshd.common.AttributeRepository.ofKeyValuePair(CONNECTION_KEY, this), null);
+        pendingConnect = connectFuture;
 
         // Honor the caller's timeout, but don't count time the user spends in the
         // host-key verification dialog (which runs inside this window, on MINA's
@@ -215,6 +286,12 @@ public class SSHConnection {
         }
 
         session = connectFuture.getSession();
+        pendingConnect = null;
+        if (closed) {
+            // close() ran while the connect was in flight - don't leak the session
+            session.close(true);
+            throw new IOException("Connection closed");
+        }
 
         // Configure session-level keep-alive settings
         // Use IGNORE heartbeat type - sends SSH_MSG_IGNORE packets every 15 seconds
@@ -511,7 +588,9 @@ public class SSHConnection {
             io.xlogistx.jssh.ssh.x11.X11ChannelFactory factory =
                     new io.xlogistx.jssh.ssh.x11.X11ChannelFactory(
                             unixSocketPath, xServer, JSSHConst.X11_SOCKET_TIMEOUT_MS * 10, fakeCookie, realCookie);
-            registerChannelFactory(factory);
+            // Per-session: the shared client's "x11" factory looks this up when
+            // the server opens an x11 channel on this session
+            session.setAttribute(X11_FACTORY_KEY, factory);
 
             return fakeCookie;
         } catch (Exception e) {
@@ -585,18 +664,6 @@ public class SSHConnection {
             return dot > colon ? display.substring(0, dot) : display;
         }
         return "/tmp/.X11-unix/X" + displayNumber;
-    }
-
-    /**
-     * Add a channel factory to the client, replacing any existing one of the
-     * same name (so incoming channels of that type are accepted).
-     */
-    private void registerChannelFactory(org.apache.sshd.common.channel.ChannelFactory factory) {
-        java.util.List<org.apache.sshd.common.channel.ChannelFactory> factories =
-                new java.util.ArrayList<>(client.getChannelFactories());
-        factories.removeIf(f -> factory.getName().equals(f.getName()));
-        factories.add(factory);
-        client.setChannelFactories(factories);
     }
 
 
@@ -732,12 +799,51 @@ public class SSHConnection {
     }
 
     /**
-     * Close client
+     * Close this connection for good: aborts a connect still in flight and
+     * closes the session. The MINA client is shared by all connections and
+     * stays running.
      */
     public void close() {
+        closed = true;
+        ConnectFuture pending = pendingConnect;
+        if (pending != null && !pending.isDone()) {
+            // MINA closes a session that completes after the future was cancelled
+            pending.cancel();
+        }
         disconnect();
-        if (client != null) {
-            client.stop();
+    }
+
+    /**
+     * {@link #disconnect()} without blocking the caller. Use this from the
+     * Swing event thread: closing waits on MINA, and a stalled close would
+     * otherwise freeze the window.
+     */
+    public void disconnectAsync() {
+        runInBackground(this::disconnect, "jssh-disconnect");
+    }
+
+    /**
+     * {@link #close()} without blocking the caller (see {@link #disconnectAsync()}).
+     * The connection counts as closed from this call on, so a connect still in
+     * flight is discarded.
+     */
+    public void closeAsync() {
+        closed = true;
+        runInBackground(this::close, "jssh-close");
+    }
+
+    /**
+     * Run a close/cleanup task off the caller's thread, on the shared task
+     * processor (or a daemon thread named {@code name} if that is unavailable).
+     */
+    public static void runInBackground(Runnable task, String name) {
+        try {
+            org.zoxweb.server.task.TaskUtil.defaultTaskProcessor().execute(task);
+        } catch (RuntimeException e) {
+            // Task processor unavailable (e.g. shut down by the host) - still close
+            Thread t = new Thread(task, name);
+            t.setDaemon(true);
+            t.start();
         }
     }
 

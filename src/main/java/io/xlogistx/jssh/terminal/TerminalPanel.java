@@ -1940,6 +1940,24 @@ public class TerminalPanel extends JPanel implements KeyListener, MouseListener,
         repaint();
     }
     
+    /**
+     * Copy the current selection to the clipboard (Edit &gt; Copy). Does
+     * nothing when there is no selection. The selection is marked as copied,
+     * so a following Ctrl+C sends an interrupt instead of copying again.
+     */
+    public void copySelectionToClipboard() {
+        if (hasSelection()) {
+            copySelection();
+            selectionCopied = true;
+        }
+    }
+
+    /** Paste the clipboard into the session (Edit &gt; Paste) and return focus to the terminal. */
+    public void pasteFromClipboard() {
+        paste();
+        requestFocusInWindow();
+    }
+
     private void copySelection() {
         StringBuilder sb = new StringBuilder();
         

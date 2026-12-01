@@ -6,12 +6,15 @@ Guidance for AI assistants working in this repository.
 
 JSSH — a Swing GUI SSH client built on Apache MINA SSHD. Single Maven module,
 ~9k lines of Java. GUI app (no server component). Entry point:
-`io.xlogistx.jssh.JSSHMain`.
+`io.xlogistx.jssh.JSSHMain` — `main` for the standalone program, and the static
+`JSSHMain.open()` / `open(host, port[, user])` / `close()` for launching it from
+another application (see "Standalone vs. embedded" below).
 
 ## Build, run, test
 
 ```bash
 mvn -o clean package        # builds target/jssh.jar (fat jar via assembly)
+                            # and target/jssh-<version>.jar (plain jar)
 java -jar target/jssh.jar   # run the GUI
 mvn -o clean test-compile   # compile main + tests (the reliable offline check)
 ```
@@ -28,7 +31,12 @@ mvn -o clean test-compile   # compile main + tests (the reliable offline check)
 - **Offline/CI note:** network access to Maven Central may be cert-blocked.
   Prefer `mvn -o`. A first build that needs a not-yet-cached dependency must run
   on a networked machine.
-- **Tests (JUnit 5, ~90 of them) — `mvn test` does NOT work offline:** the
+- **Artifacts:** `mvn install` installs the plain `jssh-<version>.jar` (~190 kB),
+  which is what dependent projects get. The fat `target/jssh.jar` (dependencies
+  nested under `lib/`) is for standalone use only; the assembly execution has
+  `<attach>false</attach>` so it does not replace the main artifact. Don't
+  remove that, or the 30 MB fat jar gets installed as `jssh-<version>.jar`.
+- **Tests (JUnit 5, ~110 of them) — `mvn test` does NOT work offline:** the
   parent sets `skipTests=true` (this module overrides it to `false`), but the
   surefire JUnit Platform provider (`surefire-junit-platform`) is not in the
   offline repo, so `mvn -o test` fails at the surefire step even though
@@ -36,7 +44,9 @@ mvn -o clean test-compile   # compile main + tests (the reliable offline check)
   instead: compile with `mvn -o -q test-compile`, get the classpath with
   `mvn -o -q dependency:build-classpath -Dmdep.outputFile=cp.txt -Dmdep.includeScope=test`,
   add `target/classes;target/test-classes` and the
-  `org/junit/platform/junit-platform-launcher/6.1.2` jar from the local repo,
+  `org/junit/platform/junit-platform-launcher/<junit version>` jar from the local
+  repo (match the `junit-platform-*` version in the generated classpath; 6.1.3
+  at the time of writing),
   and run a tiny `main` that uses `LauncherFactory.create().execute(...)` with
   `selectPackage("io.xlogistx.jssh")` and a `SummaryGeneratingListener`. Pass
   `-Djava.awt.headless=true -Dfile.encoding=UTF-8`. If you compile outside
@@ -63,13 +73,17 @@ mvn -o clean test-compile   # compile main + tests (the reliable offline check)
   entry), scroll regions, bracketed paste (mode 2004), paste line-ending
   normalisation (`LineEnding` enum), AltGr and Alt=Meta keyboard handling.
 - `ui/MainFrame.java` — tabs, session lifecycle, detach/clone, Help viewer.
-  **All connect paths go through `MainFrame.openSession` → `attachShell`**
-  (`ConnectDialog`, quick connect, clone, reconnect): network work in
-  `SwingWorker.doInBackground`, `TerminalPanel` construction and all Swing
-  wiring in `done()`. `SessionSpec` is the immutable snapshot (creds cloned,
-  term type/size, X11, paste line ending) taken on the EDT before any thread
-  starts; `SessionTab` remembers the same settings so clones reproduce them.
-- `ui/ConnectDialog.java` — profile editor + connect. Snapshots every Swing
+  **Every connect path ends in `MainFrame.attachShell`** (EDT only), which
+  builds the `TerminalPanel` and `SessionTab`. Quick connect and clone go
+  through `MainFrame.openSession` (network work in `SwingWorker.doInBackground`,
+  `attachShell` in `done()`); `ConnectDialog` runs its own `jssh-connect`
+  thread (so Cancel can abort it) and calls `attachShell` from `onConnected`.
+  `SessionSpec` is the immutable snapshot (creds cloned, term type/size, X11,
+  paste line ending) taken on the EDT before any thread starts; `SessionTab` remembers the same settings so clones reproduce them.
+- `ui/JSSHFontSize.java` — the control text size of JSSH's windows; one per
+  `MainFrame` (see "Standalone vs. embedded").
+- `ui/ConnectDialog.java` — profile editor + connect. Document-modal (blocks
+  only its JSSH window, not a host application's windows). Snapshots every Swing
   field into a `SessionSpec` on the EDT; Connect is disabled while in flight;
   Cancel/close aborts the in-flight `SSHConnection` and discards a late success.
 - `ui/KeyManagerDialog.java` — generates keys **in-process** (MINA
@@ -95,13 +109,47 @@ mvn -o clean test-compile   # compile main + tests (the reliable offline check)
   CSS, so keep the guide simple. `commonmark.version` comes from the parent POM
   (0.30.0 at the time of writing); all four artifacts are in the offline repo.
 
+## Standalone vs. embedded
+
+JSSH runs either as its own program or launched from a host application (the
+planned host is NoSneak: double-click a system with SSH open →
+`JSSHMain.open(host, port)`). The difference is `MainFrame(boolean standalone)`;
+the no-arg constructor is embedded.
+
+- **Exit:** closing the main window calls `MainFrame.shutdown()` — closes tabbed
+  sessions, detached/cloned windows and SFTP windows (tracked in
+  `childWindows`), disposes the frame. Only standalone follows it with
+  `System.exit(0)`. Never add a `System.exit` on any other path. A connect or
+  clone that completes after `shutdown()` must close its session (check
+  `shutDown`), not open a window.
+- **Launcher:** `JSSHMain.open(...)` keeps one embedded `MainFrame` per JVM:
+  created if missing or shut down, otherwise reused and brought to front;
+  `open(host, port[, user])` then shows the Connect dialog pre-filled
+  (`MainFrame.showConnectDialog(host, port, user)`). Callable from any thread
+  (it hops to the EDT) and returns immediately.
+- **Control text size:** all size changes go through the frame's
+  `JSSHFontSize`. Standalone it is application-wide (`UIFontSize.apply(size)`).
+  Embedded it is scoped: `UIFontSize.apply(window, size)` on each registered
+  JSSH window only, never the global call, so the host is not resized. Scoped
+  scaling only reaches components that exist when it runs, therefore: every
+  new JSSH window/dialog must be `register`ed (`registerPacked` for a packed
+  dialog), and a window must be `refresh`ed after controls are added to it (new
+  tab, SFTP pane). Size controls come from `fontSize.newWidget(window)`.
+  `TerminalPanel` is marked `UIFontSize.PINNED` (its font is the terminal zoom).
+  Swing-built pop-ups (`JOptionPane`, `JFileChooser`) keep the host's size by
+  design. Code outside the `ui` package uses `SFTPPanel.matchTextSize(owner,
+  dialog)` for its own dialogs.
+
 ## Conventions and gotchas
 
 - **Swing threading:** network/SSH work runs off the EDT (SwingWorker or plain
   threads); any UI update from those must go through `SwingUtilities.invokeLater`
   or the `setStatus` helper. Don't call Swing getters *or* setters from
   background threads — snapshot field values on the EDT first (see `SessionSpec`).
-  `attachShell` throws if called off the EDT.
+  `attachShell` throws if called off the EDT. Closing a connection also waits
+  on MINA: from the EDT use `SSHConnection.closeAsync()` / `disconnectAsync()`
+  (and `SSHConnection.runInBackground` for other cleanup such as the SFTP
+  channel), not `close()` / `disconnect()`.
 - **Credentials:** passwords/passphrases are held as `char[]` and wiped on
   session close; convert to `String` only at the MINA auth call, and remove the
   identity from the session afterwards. Don't reintroduce long-lived `String`
@@ -123,7 +171,11 @@ mvn -o clean test-compile   # compile main + tests (the reliable offline check)
   every Ctrl+letter branch or non-US layouts break. Alt+printable is Meta
   (`metaSequence` → `ESC`+key) and is consumed, so menu mnemonics don't fire
   while a terminal has focus. Ctrl+C sends SIGINT unless there is a selection
-  that has *not* already been auto-copied on mouse release.
+  that has *not* already been auto-copied on mouse release. The Edit menu's
+  Copy/Paste items (`MainFrame.addCopyPasteItems`) call
+  `TerminalPanel.copySelectionToClipboard` / `pasteFromClipboard`; a focused
+  terminal consumes the chords itself, so the menu accelerators never
+  double-fire.
 - **Blink timer:** `TerminalPanel` starts its `javax.swing.Timer` in `addNotify`
   and stops it in `removeNotify`/`dispose()`; `SessionTab.close()` calls
   `dispose()`. A running Swing timer pins the panel (and 10k scrollback lines).
@@ -148,6 +200,16 @@ mvn -o clean test-compile   # compile main + tests (the reliable offline check)
   - If no local MIT-MAGIC-COOKIE is found (`XAuthority`), forwarding still starts
     but the X server will reject clients; `SSHConnection.getX11Warning()` carries a
     one-line explanation that `attachShell` prints into the terminal.
+- **One shared `SshClient`:** `SSHConnection.SharedClient` is a JVM-wide MINA
+  client (one session per `SSHConnection`), started on first use and never
+  stopped. Its I/O runs on `TaskUtil.defaultTaskProcessor()` and its timers on
+  `TaskUtil.defaultTaskScheduler()` (wrapped so MINA never shuts them down).
+  Never put per-connection state on the client: the host-key verifier finds its
+  connection through the connect context (`CONNECTION_KEY`), and the X11 bridge
+  settings live in a session attribute (`X11_FACTORY_KEY`). `close()` closes the
+  session and cancels an in-flight connect; it does not stop the client.
+  `TaskUtil` threads are non-daemon, so only `System.exit` (standalone) or the
+  host application ends the JVM.
 - **Studying MINA internals:** the sources jars are in the local repo
   (`*-sources.jar`); unzip and read them rather than guessing at the API.
 

@@ -52,7 +52,9 @@ public class ConnectDialog extends JDialog {
     private MainFrame.SessionSpec pendingSpec;
 
     public ConnectDialog(Frame owner) {
-        super(owner, "Connect to SSH Server", true);
+        // Document-modal: blocks only the owning JSSH window, not the windows of
+        // an application JSSH is launched from
+        super(owner, "Connect to SSH Server", ModalityType.DOCUMENT_MODAL);
         connectionManager = ConnectionManager.getInstance();
         initUI();
         pack();
@@ -715,7 +717,7 @@ public class ConnectDialog extends JDialog {
      */
     private void onConnected(SSHConnection conn, ChannelShell shell, MainFrame.SessionSpec spec, String title) {
         if (cancelled) {
-            conn.close();
+            conn.closeAsync();
             spec.wipe();
             if (pendingSpec == spec) {
                 pendingSpec = null;
@@ -748,7 +750,7 @@ public class ConnectDialog extends JDialog {
      */
     private void onConnectFailed(SSHConnection conn, String errorMsg) {
         if (conn != null) {
-            conn.close();
+            conn.closeAsync();
         }
         if (pendingSpec != null) {
             pendingSpec.wipe();
@@ -823,6 +825,17 @@ public class ConnectDialog extends JDialog {
         if (host != null) hostField.setText(host);
         if (port > 0) portSpinner.setValue(port);
         if (user != null) usernameField.setText(user);
+
+        // The endpoint is already filled in: start the user on the next thing
+        // to type - the password if the user name was given, else the user name
+        final JTextField next = user != null ? passwordField : usernameField;
+        addWindowListener(new WindowAdapter() {
+            @Override
+            public void windowOpened(WindowEvent e) {
+                next.requestFocusInWindow();
+                next.selectAll();
+            }
+        });
     }
 
     public boolean isConnected() {

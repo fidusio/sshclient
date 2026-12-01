@@ -5,10 +5,73 @@ import io.xlogistx.jssh.ui.MainFrame;
 import javax.swing.*;
 
 /**
- * Main entry point for JSSH - Java SSH Client
+ * Main entry point for JSSH - Java SSH Client.
+ *
+ * <p>{@link #main(String[])} runs JSSH as a standalone program. The static
+ * {@code open}/{@code close} methods launch it from another application: the
+ * JVM belongs to the host, so closing the JSSH window never exits it (see
+ * {@link MainFrame#shutdown()}). There is one such window per JVM; every
+ * {@code open} call shows it, creating it if it does not exist yet or was
+ * closed, and brings it to the front. These methods may be called from any
+ * thread and return immediately; the work happens on the Swing event thread.
  */
 public class JSSHMain {
-    
+
+    // The window opened by open(...); only touched on the EDT
+    private static MainFrame embeddedFrame;
+
+    /** Show the JSSH window (create it if needed) without starting a connection. */
+    public static void open() {
+        SwingUtilities.invokeLater(JSSHMain::showEmbeddedFrame);
+    }
+
+    /**
+     * Show the JSSH window and open the Connect dialog pre-filled with
+     * {@code host} and {@code port}; the user supplies the credentials (or
+     * changes anything else) and connects. The session opens as a new tab.
+     *
+     * @param port SSH port; values outside 1..65535 leave the dialog's default (22)
+     */
+    public static void open(String host, int port) {
+        open(host, port, null);
+    }
+
+    /**
+     * Same as {@link #open(String, int)} with the user name pre-filled too.
+     *
+     * @param user user name, or {@code null} to leave the dialog's default
+     */
+    public static void open(String host, int port, String user) {
+        SwingUtilities.invokeLater(() -> showEmbeddedFrame().showConnectDialog(host, port, user));
+    }
+
+    /**
+     * Close the window opened by {@code open} and all of its sessions, if it
+     * is open. The JVM keeps running.
+     */
+    public static void close() {
+        SwingUtilities.invokeLater(() -> {
+            if (embeddedFrame != null) {
+                embeddedFrame.shutdown();
+                embeddedFrame = null;
+            }
+        });
+    }
+
+    private static MainFrame showEmbeddedFrame() {
+        if (embeddedFrame == null || embeddedFrame.isShutDown()) {
+            embeddedFrame = new MainFrame(false);
+        }
+        int state = embeddedFrame.getExtendedState();
+        if ((state & java.awt.Frame.ICONIFIED) != 0) {
+            embeddedFrame.setExtendedState(state & ~java.awt.Frame.ICONIFIED);
+        }
+        embeddedFrame.setVisible(true);
+        embeddedFrame.toFront();
+        return embeddedFrame;
+    }
+
+
     public static void main(String[] args) {
         // Set system look and feel
         try {
@@ -60,7 +123,8 @@ public class JSSHMain {
         
         // Start GUI on EDT
         SwingUtilities.invokeLater(() -> {
-            MainFrame frame = new MainFrame();
+            // Standalone: JSSH owns the JVM, closing the main window exits it
+            MainFrame frame = new MainFrame(true);
             frame.setVisible(true);
             
             // If host was provided, open connection dialog

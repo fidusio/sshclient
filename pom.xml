@@ -11,7 +11,7 @@
     </parent>
 
     <artifactId>jssh</artifactId>
-    <version>1.3.7</version>
+    <version>1.3.8</version>
     <packaging>jar</packaging>
 
     <name>JSSH - Java SSH Client</name>
@@ -193,6 +193,10 @@
                                 <descriptor>src/assembly/fat-jar.xml</descriptor>
                             </descriptors>
                             <appendAssemblyId>false</appendAssemblyId>
+                            <!-- Build target/jssh.jar for standalone use only. Without this the
+                                 fat jar replaces the plain jar as the project's artifact and is
+                                 what gets installed/deployed as jssh-<version>.jar -->
+                            <attach>false</attach>
                             <finalName>${project.artifactId}</finalName>
                         </configuration>
                     </execution>
