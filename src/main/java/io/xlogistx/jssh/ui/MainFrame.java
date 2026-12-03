@@ -38,6 +38,8 @@ public class MainFrame extends JFrame {
     // standalone, JSSH's own windows only when embedded
     final JSSHFontSize fontSize;
     private boolean shutDown = false;
+    // Embedded only: told about every session of this frame (see trackSession)
+    private SessionObserver sessionObserver;
 
     /** Embedded use: closing the window never terminates the JVM. */
     public MainFrame() {
@@ -71,7 +73,58 @@ public class MainFrame extends JFrame {
             public void windowClosing(WindowEvent e) {
                 exitApplication();
             }
+
+            @Override
+            public void windowActivated(WindowEvent e) {
+                noteCurrentSession(getCurrentSession());
+            }
         });
+    }
+
+    /**
+     * Report this frame's sessions to {@code observer} (the controller a host
+     * application drives JSSH through). Set it before the first session opens;
+     * sessions opened earlier are not reported. EDT only.
+     */
+    public void setSessionObserver(SessionObserver observer) {
+        this.sessionObserver = observer;
+    }
+
+    /**
+     * Start reporting {@code tab} to the observer: opened now, closed when its
+     * tab/window closes or its connection drops. Every place that puts a
+     * session into a JSSH window calls this; repeat calls (a tab being
+     * detached) are ignored.
+     */
+    void trackSession(SessionTab tab) {
+        SessionObserver observer = sessionObserver;
+        if (observer == null || shutDown || !tab.markTracked()) {
+            return;
+        }
+        tab.setOnEnd(() -> observer.sessionClosed(tab));
+        tab.getConnection().setConnectionListener(new SSHConnection.ConnectionListener() {
+            @Override
+            public void onConnected(String serverVersion) {
+            }
+
+            @Override
+            public void onDisconnected(String reason) {
+                // Called on a MINA thread; the tab stays open but the session is over
+                SwingUtilities.invokeLater(tab::endSession);
+            }
+
+            @Override
+            public void onError(String message) {
+            }
+        });
+        observer.sessionOpened(tab);
+    }
+
+    /** Tell the observer which session the user is looking at (EDT only). */
+    void noteCurrentSession(SessionTab tab) {
+        if (sessionObserver != null && !shutDown) {
+            sessionObserver.sessionCurrent(tab);
+        }
     }
 
     private void initUI() {
@@ -80,6 +133,7 @@ public class MainFrame extends JFrame {
         // Tabbed pane for sessions
         tabbedPane = new JTabbedPane();
         tabbedPane.setTabLayoutPolicy(JTabbedPane.SCROLL_TAB_LAYOUT);
+        tabbedPane.addChangeListener(e -> noteCurrentSession(getCurrentSession()));
         add(tabbedPane, BorderLayout.CENTER);
 
         // Status bar
@@ -369,24 +423,44 @@ public class MainFrame extends JFrame {
         // The spec holds its own copy - wipe the caller's array now
         java.util.Arrays.fill(password, '\0');
 
+        connect(spec, tab -> {
+        }, error -> {
+            if (!shutDown) {
+                JOptionPane.showMessageDialog(MainFrame.this,
+                        "Connection failed: " + error,
+                        "Error",
+                        JOptionPane.ERROR_MESSAGE);
+            }
+        });
+    }
+
+    /**
+     * Open a session for {@code spec} as a new tab, without any dialog of
+     * JSSH's own except the host-key question. Exactly one of the callbacks
+     * runs, on the EDT: {@code onConnected} once the tab is in the window, or
+     * {@code onFailed} with the reason - no error box is shown here, the
+     * caller decides how to report it. EDT only.
+     */
+    public void connect(SessionSpec spec, java.util.function.Consumer<SessionTab> onConnected,
+                        java.util.function.Consumer<String> onFailed) {
+        String host = spec.host;
         statusLabel.setText(" Connecting to " + host + "...");
-        openSession(this, spec, username + "@" + host,
+        openSession(this, spec, spec.username + "@" + host,
                 () -> statusLabel.setText(" Disconnected"),
                 tab -> {
                     if (shutDown) {
                         // The frame was closed while the connect was in flight
                         tab.close();
+                        onFailed.accept("The JSSH window was closed");
                         return;
                     }
                     addSession(tab);
                     statusLabel.setText(" Connected to " + host);
+                    onConnected.accept(tab);
                 },
                 error -> {
                     statusLabel.setText(" Connection failed");
-                    JOptionPane.showMessageDialog(MainFrame.this,
-                            "Connection failed: " + error,
-                            "Error",
-                            JOptionPane.ERROR_MESSAGE);
+                    onFailed.accept(error);
                 });
     }
 
@@ -403,6 +477,7 @@ public class MainFrame extends JFrame {
         final String username;
         final char[] password;   // null if using key auth
         final String keyFile;    // null if using password auth
+        final byte[] keyData;    // private key content instead of a file; null otherwise
         final char[] passphrase;
         final String termType;
         final int cols;
@@ -422,6 +497,14 @@ public class MainFrame extends JFrame {
         public SessionSpec(String host, int port, String username, char[] password, String keyFile, char[] passphrase,
                            String termType, int cols, int rows,
                            boolean x11Forwarding, String x11Host, int x11DisplayNum, String pasteLineEnding) {
+            this(host, port, username, password, keyFile, null, passphrase, termType, cols, rows,
+                    x11Forwarding, x11Host, x11DisplayNum, pasteLineEnding);
+        }
+
+        private SessionSpec(String host, int port, String username, char[] password, String keyFile, byte[] keyData,
+                            char[] passphrase, String termType, int cols, int rows,
+                            boolean x11Forwarding, String x11Host, int x11DisplayNum, String pasteLineEnding) {
+            this.keyData = keyData != null ? keyData.clone() : null;
             this.pasteLineEnding = pasteLineEnding != null ? pasteLineEnding : JSSHConst.PASTE_LINE_ENDING_AUTO;
             this.host = host;
             this.port = port;
@@ -451,17 +534,39 @@ public class MainFrame extends JFrame {
                 rows = tab.getRows();
             }
             return new SessionSpec(tab.getHost(), tab.getPort(), tab.getUsername(),
-                    tab.getPassword(), tab.getKeyFile(), tab.getPassphrase(),
+                    tab.getPassword(), tab.getKeyFile(), tab.getKeyData(), tab.getPassphrase(),
                     tab.getTermType(), cols, rows,
                     tab.isX11Forwarding(), tab.getX11Host(), tab.getX11DisplayNum(),
                     tab.getPasteLineEnding());
         }
 
+        /** Password login with the default terminal settings. The password is copied. */
+        public static SessionSpec withPassword(String host, int port, String username, char[] password) {
+            return new SessionSpec(host, port, username, password, null, null,
+                    JSSHConst.DEFAULT_TERMINAL_TYPE, JSSHConst.DEFAULT_TERMINAL_COLS, JSSHConst.DEFAULT_TERMINAL_ROWS,
+                    false, null, 0);
+        }
+
+        /**
+         * Key login from the private key's content rather than a file, with the
+         * default terminal settings. Key and passphrase are copied; a null or
+         * empty passphrase means the key is not encrypted.
+         */
+        public static SessionSpec withKeyContent(String host, int port, String username, byte[] privateKey,
+                                                 char[] passphrase) {
+            return new SessionSpec(host, port, username, null, null, privateKey, passphrase,
+                    JSSHConst.DEFAULT_TERMINAL_TYPE, JSSHConst.DEFAULT_TERMINAL_COLS, JSSHConst.DEFAULT_TERMINAL_ROWS,
+                    false, null, 0, JSSHConst.PASTE_LINE_ENDING_AUTO);
+        }
+
         boolean isKeyAuth() {
-            return keyFile != null && !keyFile.isEmpty();
+            return keyData != null || (keyFile != null && !keyFile.isEmpty());
         }
 
         public void wipe() {
+            if (keyData != null) {
+                java.util.Arrays.fill(keyData, (byte) 0);
+            }
             if (password != null) {
                 java.util.Arrays.fill(password, '\0');
             }
@@ -560,7 +665,10 @@ public class MainFrame extends JFrame {
                 conn.connect(spec.host, spec.port, JSSHConst.CONNECTION_TIMEOUT_MS);
 
                 boolean authSuccess;
-                if (spec.isKeyAuth()) {
+                if (spec.keyData != null) {
+                    authSuccess = conn.authenticatePublicKey(spec.username, spec.keyData,
+                            spec.passphrase, JSSHConst.AUTH_TIMEOUT_MS);
+                } else if (spec.isKeyAuth()) {
                     authSuccess = conn.authenticatePublicKey(spec.username, spec.keyFile,
                             spec.passphrase, JSSHConst.AUTH_TIMEOUT_MS);
                 } else {
@@ -623,6 +731,7 @@ public class MainFrame extends JFrame {
         SessionTab tab = new SessionTab(conn, terminal);
         tab.setTitle(title);
         tab.setConnectionInfo(spec.host, spec.port, spec.username, spec.password, spec.keyFile, spec.passphrase);
+        tab.setKeyData(spec.keyData);
         tab.setTerminalSettings(spec.termType, spec.cols, spec.rows,
                 spec.x11Forwarding, spec.x11Host, spec.x11DisplayNum, spec.pasteLineEnding);
         return tab;
@@ -668,6 +777,9 @@ public class MainFrame extends JFrame {
 
     private void addSession(SessionTab tab) {
         sessions.add(tab);
+        // Before the tab is selected below, so the observer knows the session
+        // by the time it is reported as the current one
+        trackSession(tab);
 
         // Create tab with detach and close buttons
         JPanel tabPanel = new JPanel(new FlowLayout(FlowLayout.LEFT, 0, 0));
@@ -1166,6 +1278,7 @@ public class MainFrame extends JFrame {
         private String username;
         private char[] password;  // null if using key auth
         private String keyFile;   // null if using password auth
+        private byte[] keyData;   // private key content given by a host application; wiped on close
         private char[] passphrase;
 
         // Terminal / X11 settings the shell was opened with, so clone and
@@ -1177,6 +1290,42 @@ public class MainFrame extends JFrame {
         private String x11Host;
         private int x11DisplayNum;
         private String pasteLineEnding = JSSHConst.PASTE_LINE_ENDING_AUTO;
+
+        // Identity for a host application driving JSSH: unique in this JVM,
+        // never reused
+        private static final java.util.concurrent.atomic.AtomicLong NEXT_SESSION_ID =
+                new java.util.concurrent.atomic.AtomicLong();
+        private final String sessionId = "ssh-" + NEXT_SESSION_ID.incrementAndGet();
+        private boolean tracked;
+        // Run once when the session ends (see MainFrame.trackSession); EDT only
+        private Runnable onEnd;
+
+        /** @return this session's id, unique in the JVM for its whole life */
+        public String getSessionId() {
+            return sessionId;
+        }
+
+        /** @return true the first time only */
+        boolean markTracked() {
+            if (tracked) {
+                return false;
+            }
+            tracked = true;
+            return true;
+        }
+
+        void setOnEnd(Runnable onEnd) {
+            this.onEnd = onEnd;
+        }
+
+        /** The session is over (closed or disconnected): report it, once. EDT only. */
+        void endSession() {
+            Runnable r = onEnd;
+            onEnd = null;
+            if (r != null) {
+                r.run();
+            }
+        }
 
         public SessionTab(SSHConnection connection, TerminalPanel terminal) {
             this.connection = connection;
@@ -1283,7 +1432,17 @@ public class MainFrame extends JFrame {
         }
 
         public boolean isUsingKeyAuth() {
-            return keyFile != null && !keyFile.isEmpty();
+            return keyData != null || (keyFile != null && !keyFile.isEmpty());
+        }
+
+        /** Private key content this session logged in with, when it did not come from a file. */
+        byte[] getKeyData() {
+            return keyData;
+        }
+
+        /** Copied, so the caller can wipe its own array. */
+        void setKeyData(byte[] keyData) {
+            this.keyData = keyData != null ? keyData.clone() : null;
         }
 
         /**
@@ -1346,6 +1505,7 @@ public class MainFrame extends JFrame {
         }
 
         public void close() {
+            endSession();
             // Wipe stored credentials so they don't linger in the heap
             if (password != null) {
                 java.util.Arrays.fill(password, '\0');
@@ -1354,6 +1514,10 @@ public class MainFrame extends JFrame {
             if (passphrase != null) {
                 java.util.Arrays.fill(passphrase, '\0');
                 passphrase = null;
+            }
+            if (keyData != null) {
+                java.util.Arrays.fill(keyData, (byte) 0);
+                keyData = null;
             }
             // Stop the blink timer so the panel (and its scrollback) can be GC'd
             terminal.dispose();
@@ -1401,10 +1565,21 @@ public class MainFrame extends JFrame {
                 public void windowClosing(WindowEvent e) {
                     closeWindow();
                 }
+
+                @Override
+                public void windowActivated(WindowEvent e) {
+                    if (owner != null) {
+                        owner.noteCurrentSession(session);
+                    }
+                }
             });
 
             if (fontSize != null) {
                 fontSize.register(this);
+            }
+            if (owner != null) {
+                // A cloned session is new; a detached tab is already tracked
+                owner.trackSession(session);
             }
 
             // Update terminal listener to change this frame's title

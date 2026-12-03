@@ -1958,6 +1958,42 @@ public class TerminalPanel extends JPanel implements KeyListener, MouseListener,
         requestFocusInWindow();
     }
 
+    /**
+     * The bytes that typing {@code script} at the keyboard would send: every
+     * line break becomes {@code lineEnding} and the last line is terminated
+     * too, so it runs. Never wrapped as a bracketed paste - a shell holds
+     * pasted text until the user presses Enter.
+     */
+    static byte[] encodeScript(String script, LineEnding lineEnding) {
+        String keys = normalizeForPaste(script, lineEnding);
+        if (!keys.endsWith(lineEnding.sequence())) {
+            keys += lineEnding.sequence();
+        }
+        return encodeForRemote(keys);
+    }
+
+    /** {@link #encodeScript(String, LineEnding)} with this session's line ending. */
+    public byte[] encodeScript(String script) {
+        return encodeScript(script, pasteLineEnding);
+    }
+
+    /**
+     * Get ready for input injected from outside the keyboard (a script sent by
+     * a host application): like a paste, drop the selection and jump back to
+     * the live screen. EDT only.
+     *
+     * @return the stream to the remote shell, or {@code null} if there is none
+     */
+    public OutputStream beginRemoteInput() {
+        if (outputStream != null) {
+            clearSelection();
+            if (scrollOffset > 0) {
+                scrollToBottom();
+            }
+        }
+        return outputStream;
+    }
+
     private void copySelection() {
         StringBuilder sb = new StringBuilder();
         

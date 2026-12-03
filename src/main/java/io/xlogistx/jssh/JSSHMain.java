@@ -1,6 +1,8 @@
 package io.xlogistx.jssh;
 
 import io.xlogistx.jssh.config.JSSHConst;
+import io.xlogistx.jssh.control.JSSHController;
+import io.xlogistx.jssh.control.SSHClientController;
 import io.xlogistx.jssh.ui.MainFrame;
 import javax.swing.*;
 
@@ -19,6 +21,8 @@ public class JSSHMain {
 
     // The window opened by open(...); only touched on the EDT
     private static MainFrame embeddedFrame;
+
+    private static final SSHClientController CONTROLLER = new JSSHController();
 
     /** Show the JSSH window (create it if needed) without starting a connection. */
     public static void open() {
@@ -58,9 +62,38 @@ public class JSSHMain {
         });
     }
 
+    /**
+     * The controller a host application drives the embedded JSSH with: list
+     * the open sessions, type a script into one, install a file on its server.
+     * Also discoverable through {@link java.util.ServiceLoader}. It works on
+     * the window opened by {@code open}; a standalone JSSH has none.
+     */
+    public static SSHClientController controller() {
+        return CONTROLLER;
+    }
+
+    /**
+     * Show the JSSH window and open a session for {@code spec} in it without
+     * the Connect dialog (used by the controller's {@code connect}). Exactly
+     * one of the callbacks runs, on the Swing event thread.
+     */
+    public static void connect(MainFrame.SessionSpec spec,
+                               java.util.function.Consumer<MainFrame.SessionTab> onConnected,
+                               java.util.function.Consumer<String> onFailed) {
+        SwingUtilities.invokeLater(() -> {
+            try {
+                showEmbeddedFrame().connect(spec, onConnected, onFailed);
+            } catch (RuntimeException e) {
+                spec.wipe();
+                onFailed.accept(e.getMessage() != null ? e.getMessage() : e.toString());
+            }
+        });
+    }
+
     private static MainFrame showEmbeddedFrame() {
         if (embeddedFrame == null || embeddedFrame.isShutDown()) {
             embeddedFrame = new MainFrame(false);
+            embeddedFrame.setSessionObserver(JSSHController.observer());
         }
         int state = embeddedFrame.getExtendedState();
         if ((state & java.awt.Frame.ICONIFIED) != 0) {

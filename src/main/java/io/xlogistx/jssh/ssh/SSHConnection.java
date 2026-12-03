@@ -398,7 +398,30 @@ public class SSHConnection {
         this.username = username;
         session.setUsername(username);
 
-        KeyPair keyPair = loadKeyPair(keyFile, passphrase);
+        return authenticateKeyPair(loadKeyPair(keyFile, passphrase), timeoutMs);
+    }
+
+    /**
+     * Authenticate with a private key given as its content (the text of an
+     * OpenSSH or PEM private key file) instead of a file on disk - for a key
+     * a host application keeps in its own store. An empty or null passphrase
+     * means the key is not encrypted. The content is only read, never kept.
+     */
+    public boolean authenticatePublicKey(String username, byte[] keyContent, char[] passphrase, long timeoutMs)
+            throws IOException {
+        if (keyContent == null || keyContent.length == 0) {
+            throw new IOException("No private key was given");
+        }
+        this.username = username;
+        session.setUsername(username);
+
+        String pass = (passphrase == null || passphrase.length == 0) ? null : new String(passphrase);
+        try (InputStream is = new ByteArrayInputStream(keyContent)) {
+            return authenticateKeyPair(loadKeyPair("private key", is, pass), timeoutMs);
+        }
+    }
+
+    private boolean authenticateKeyPair(KeyPair keyPair, long timeoutMs) throws IOException {
         session.addPublicKeyIdentity(keyPair);
 
         try {
@@ -452,6 +475,13 @@ public class SSHConnection {
     }
 
     private KeyPair loadKeyPairFromPath(Path path, String passphrase) throws IOException {
+        try (InputStream is = Files.newInputStream(path)) {
+            return loadKeyPair(path.toString(), is, passphrase);
+        }
+    }
+
+    /** Read the first key pair from private key content; {@code name} only labels errors. */
+    private static KeyPair loadKeyPair(String name, InputStream is, String passphrase) throws IOException {
 
         try {
             org.apache.sshd.common.config.keys.FilePasswordProvider passwordProvider =
@@ -463,16 +493,16 @@ public class SSHConnection {
             org.apache.sshd.common.config.keys.loader.KeyPairResourceLoader loader =
                     org.apache.sshd.common.util.security.SecurityUtils.getKeyPairResourceParser();
 
-            try (InputStream is = Files.newInputStream(path)) {
-                Iterable<KeyPair> keyPairs = loader.loadKeyPairs(null,
-                        org.apache.sshd.common.NamedResource.ofName(path.toString()),
-                        passwordProvider, is);
+            Iterable<KeyPair> keyPairs = loader.loadKeyPairs(null,
+                    org.apache.sshd.common.NamedResource.ofName(name),
+                    passwordProvider, is);
 
+            if (keyPairs != null) {
                 for (KeyPair kp : keyPairs) {
                     return kp;
                 }
             }
-            throw new IOException("No keys found in file");
+            throw new IOException("No keys found in " + name);
         } catch (java.security.GeneralSecurityException e) {
             e.printStackTrace();
             throw new IOException("Failed to load key: " + e.getMessage(), e);

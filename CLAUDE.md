@@ -8,7 +8,8 @@ JSSH — a Swing GUI SSH client built on Apache MINA SSHD. Single Maven module,
 ~9k lines of Java. GUI app (no server component). Entry point:
 `io.xlogistx.jssh.JSSHMain` — `main` for the standalone program, and the static
 `JSSHMain.open()` / `open(host, port[, user])` / `close()` for launching it from
-another application (see "Standalone vs. embedded" below).
+another application, plus `JSSHMain.controller()` for driving it from there
+(see "Standalone vs. embedded" below).
 
 ## Build, run, test
 
@@ -36,7 +37,7 @@ mvn -o clean test-compile   # compile main + tests (the reliable offline check)
   nested under `lib/`) is for standalone use only; the assembly execution has
   `<attach>false</attach>` so it does not replace the main artifact. Don't
   remove that, or the 30 MB fat jar gets installed as `jssh-<version>.jar`.
-- **Tests (JUnit 5, ~110 of them) — `mvn test` does NOT work offline:** the
+- **Tests (JUnit 5, ~140 of them) — `mvn test` does NOT work offline:** the
   parent sets `skipTests=true` (this module overrides it to `false`), but the
   surefire JUnit Platform provider (`surefire-junit-platform`) is not in the
   offline repo, so `mvn -o test` fails at the surefire step even though
@@ -57,6 +58,10 @@ mvn -o clean test-compile   # compile main + tests (the reliable offline check)
   static helpers (`TerminalPanel.normalizeForPaste`, `metaSequence`,
   `SFTPPanel.FileItem`, `KeyManagerDialog.generateKeyPairFiles`, …). Keep it that
   way: put pure logic in a static/package-private method and test that.
+  `JSSHControllerLiveTest` is one of two tests that use the network: it starts
+  MINA's own SSH server on loopback (recording shell + SFTP onto a temp folder)
+  and drives a real `SSHConnection` through the controller.
+  `KeyContentLoginTest` does the same for key login from key content.
 
 ## Layout
 
@@ -127,6 +132,33 @@ the no-arg constructor is embedded.
   `open(host, port[, user])` then shows the Connect dialog pre-filled
   (`MainFrame.showConnectDialog(host, port, user)`). Callable from any thread
   (it hops to the EDT) and returns immediately.
+- **Controller (`control/`):** `SSHClientController` is how the host drives the
+  embedded JSSH: `sessions()` / `currentSession()` / session listeners,
+  `connect(host, port, subject, password)` and
+  `connect(host, port, subject, BytesArray privateKey, passphrase)` (login
+  without the Connect dialog, default terminal settings, host-key question
+  still asked, failure only in the result — no error box; the result's
+  `sessionId()` is the new session; the key content is copied into
+  `SessionSpec.keyData` / `SessionTab.keyData` so Clone works and is wiped on
+  close like the password — never touch or wipe the host's own arrays),
+  `run(sessionId, script)` (typed into the terminal, one Enter per line, never
+  a bracketed paste; nothing is returned but "sent"), and
+  `install(sessionId, text | BytesArray | InputStream, remotePath, permissions)`
+  (SFTP upload to a temp name, chmod, then replace the target; parent folders
+  created). The host owns the scripts — JSSH stores none, and there is no
+  scripts UI in JSSH. One session per call; results are
+  `CompletableFuture<SessionActionResult>` that always complete with a result,
+  never exceptionally. The session types (`SessionInfo`, `SessionListener`,
+  `SessionActionResult`) come from zoxweb-core `org.zoxweb.shared.session`.
+  Obtained from `JSSHMain.controller()` or `ServiceLoader`
+  (`META-INF/services/…SSHClientController`); `JSSHController` keeps its state
+  static so both give the same view. The embedded `MainFrame` feeds it through
+  a `SessionObserver`: **every place that puts a session into a window must
+  call `MainFrame.trackSession(tab)`** (`addSession` and the
+  `DetachedSessionFrame` constructor do), and a session is reported closed
+  when its tab/window closes or its connection drops, once. A standalone frame
+  has no observer, so the controller sees nothing there. Shell writes and
+  uploads run on the task processor, not the EDT.
 - **Control text size:** all size changes go through the frame's
   `JSSHFontSize`. Standalone it is application-wide (`UIFontSize.apply(size)`).
   Embedded it is scoped: `UIFontSize.apply(window, size)` on each registered
