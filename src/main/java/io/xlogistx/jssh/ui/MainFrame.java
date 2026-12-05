@@ -278,6 +278,10 @@ public class MainFrame extends JFrame {
         howToItem.addActionListener(e -> showHowTo());
         helpMenu.add(howToItem);
 
+        JMenuItem statisticsItem = new JMenuItem("Statistics", KeyEvent.VK_S);
+        statisticsItem.addActionListener(e -> showStatistics());
+        helpMenu.add(statisticsItem);
+
         helpMenu.addSeparator();
 
         JMenuItem aboutItem = new JMenuItem("About", KeyEvent.VK_A);
@@ -1129,6 +1133,43 @@ public class MainFrame extends JFrame {
 
     private void showKeyManager() {
         KeyManagerDialog dialog = new KeyManagerDialog(this);
+        fontSize.register(dialog);
+        dialog.setVisible(true);
+    }
+
+    // The one statistics window of this frame, or null; EDT only
+    private StatisticsDialog statisticsDialog;
+
+    /** Help > Statistics: read-only figures and the open sessions; one window, reused. */
+    private void showStatistics() {
+        if (statisticsDialog != null && statisticsDialog.isDisplayable()) {
+            statisticsDialog.toFront();
+            return;
+        }
+        StatisticsDialog dialog = new StatisticsDialog(this, !standalone,
+                () -> new ArrayList<>(sessions),
+                () -> {
+                    List<SessionTab> detached = new ArrayList<>();
+                    for (Window w : childWindows) {
+                        if (w instanceof DetachedSessionFrame) {
+                            detached.add(((DetachedSessionFrame) w).session);
+                        }
+                    }
+                    return detached;
+                });
+        statisticsDialog = dialog;
+        // Closed with the frame (shutdown disposes child windows)
+        childWindows.add(dialog);
+        dialog.addWindowListener(new WindowAdapter() {
+            @Override
+            public void windowClosed(WindowEvent e) {
+                childWindows.remove(dialog);
+                fontSize.unregister(dialog);
+                if (statisticsDialog == dialog) {
+                    statisticsDialog = null;
+                }
+            }
+        });
         fontSize.register(dialog);
         dialog.setVisible(true);
     }

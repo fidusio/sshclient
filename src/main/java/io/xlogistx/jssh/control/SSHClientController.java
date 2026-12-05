@@ -4,6 +4,7 @@ import org.zoxweb.shared.io.BytesArray;
 import org.zoxweb.shared.session.SessionActionResult;
 import org.zoxweb.shared.session.SessionInfo;
 import org.zoxweb.shared.session.SessionListener;
+import org.zoxweb.shared.data.VMInfo;
 
 import java.io.InputStream;
 import java.util.List;
@@ -133,4 +134,49 @@ public interface SSHClientController {
      */
     CompletableFuture<SessionActionResult> install(String sessionId, InputStream content,
                                                    String remotePath, int permissions);
+
+    /**
+     * Let the user pick a folder on the server the session is connected to:
+     * JSSH's remote folder dialog (the one of its SFTP browser) opens, modal,
+     * over {@code owner}. It lists folder names only, on the session's own
+     * connection, and nothing is created or changed on the server.
+     *
+     * <p>Unlike the other calls, the future carries a value: the absolute
+     * path of the folder picked, or {@code null} if the user cancelled. It
+     * completes exceptionally (with the reason as the message) if there is no
+     * such session, it is not connected or its SFTP channel does not open.
+     *
+     * @param startPath folder shown first; {@code null}, blank or one that
+     *                  does not exist means the login's home folder
+     * @param owner     window the dialog belongs to (the host's own, so the
+     *                  dialog shows over it); {@code null} means the JSSH
+     *                  window of the session
+     */
+    CompletableFuture<String> chooseDirectory(String sessionId, String startPath, java.awt.Window owner);
+
+    /**
+     * The figures of JSSH's Help &gt; Statistics window as raw values, read at
+     * the moment of the call. Read-only; a fresh map every time. Unlike the
+     * other calls this one answers directly, and does not need the JSSH
+     * window to be open.
+     *
+     * <p>Everything is carried by one zoxweb-core {@link VMInfo}. Its own
+     * fields hold the core count and the memory figures in bytes
+     * ({@code getCoreCount()}, {@code getUsedMemory()},
+     * {@code getFreeMemory()}, {@code getTotalMemory()},
+     * {@code getMaxMemory()}, {@code getTimeStamp()}). The rest is in its
+     * properties map, {@code getProperties()}:
+     * <ul>
+     * <li>{@code cpu_load} (0..1 of all cores, negative when unknown),
+     * {@code cores_in_use}, {@code thread_count}, {@code uptime_millis}</li>
+     * <li>{@code task-processor} and {@code task-scheduler}: nested maps with
+     * the queues of zoxweb-core's default task processor and scheduler</li>
+     * <li>{@code ssh}: a nested map with {@code sessions_open},
+     * {@code sessions_connected}, and {@code sessions}, a map with one entry
+     * per session id holding its {@code host}, {@code port}, {@code subject},
+     * {@code title} and {@code connected}</li>
+     * </ul>
+     * All but {@code ssh} are the whole JVM's, the host application included.
+     */
+    VMInfo statistics();
 }

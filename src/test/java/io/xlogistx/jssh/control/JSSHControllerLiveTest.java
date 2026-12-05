@@ -212,6 +212,18 @@ public class JSSHControllerLiveTest {
     }
 
     @Test
+    void statisticsCountTheLiveSessionAsConnected() {
+        org.zoxweb.shared.util.NVGenericMap ssh =
+                (org.zoxweb.shared.util.NVGenericMap) controller.statistics().getProperties().get("ssh");
+        assertEquals(1, (int) ssh.getValue("sessions_open"));
+        assertEquals(1, (int) ssh.getValue("sessions_connected"));
+        org.zoxweb.shared.util.NVGenericMap session = (org.zoxweb.shared.util.NVGenericMap)
+                ((org.zoxweb.shared.util.NVGenericMap) ssh.get("sessions")).get(id());
+        assertEquals("127.0.0.1", session.getValue("host"));
+        assertTrue((boolean) session.getValue("connected"));
+    }
+
+    @Test
     void runTypesEveryLineIntoTheShell() throws Exception {
         SessionActionResult r = await(controller.run(id(), "echo one" + CR + LF + "echo two"));
         assertTrue(r.success(), r.message());
@@ -295,6 +307,23 @@ public class JSSHControllerLiveTest {
         assertTrue(r.message().contains("source failed"), r.message());
         assertEquals("original", new String(Files.readAllBytes(dir.resolve("data.bin")), StandardCharsets.UTF_8));
         assertEquals(Collections.singletonList("data.bin"), filesIn(dir));
+    }
+
+    @Test
+    void theFolderChooserStartsInTheAskedFolderOrAtHome() throws Exception {
+        Files.createDirectories(home.resolve("opt").resolve("tools"));
+        Files.write(home.resolve("opt").resolve("a-file"), new byte[]{1});
+        try (org.apache.sshd.sftp.client.SftpClient sftp = connection.openSftp()) {
+            String homePath = sftp.canonicalPath(".");
+            assertEquals(homePath, JSSHController.startDirectory(sftp, null));
+            assertEquals(homePath, JSSHController.startDirectory(sftp, "  "));
+            assertEquals(homePath, JSSHController.startDirectory(sftp, "~"));
+            assertEquals(sftp.canonicalPath("opt/tools"), JSSHController.startDirectory(sftp, "opt/tools"));
+            assertEquals(sftp.canonicalPath("opt/tools"), JSSHController.startDirectory(sftp, "~/opt/tools"));
+            // not there, or a file: home
+            assertEquals(homePath, JSSHController.startDirectory(sftp, "no/such/folder"));
+            assertEquals(homePath, JSSHController.startDirectory(sftp, "opt/a-file"));
+        }
     }
 
     @Test

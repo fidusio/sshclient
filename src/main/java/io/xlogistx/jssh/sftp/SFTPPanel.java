@@ -1135,7 +1135,7 @@ public class SFTPPanel extends JPanel {
      * otherwise open at the host's size. Does nothing when {@code owner}
      * follows the application's size (standalone JSSH).
      */
-    static void matchTextSize(Component owner, Component dialog) {
+    public static void matchTextSize(Component owner, Component dialog) {
         if (owner == null || dialog == null) {
             return;
         }
@@ -1236,8 +1236,13 @@ public class SFTPPanel extends JPanel {
         }
     }
 
-    // Remote directory chooser dialog
-    private static class RemoteDirChooser extends JDialog {
+    /**
+     * Modal dialog that browses the folders of a server and lets the user pick
+     * one. Used by the SFTP pane and, through the controller's
+     * {@code chooseDirectory}, by a host application. The caller owns
+     * {@code sftpClient} and closes it.
+     */
+    public static class RemoteDirChooser extends JDialog {
         private SftpClient sftpClient;
         private String currentPath;
         private String selectedPath = null;

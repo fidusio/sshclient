@@ -87,6 +87,24 @@ mvn -o clean test-compile   # compile main + tests (the reliable offline check)
   paste line ending) taken on the EDT before any thread starts; `SessionTab` remembers the same settings so clones reproduce them.
 - `ui/JSSHFontSize.java` — the control text size of JSSH's windows; one per
   `MainFrame` (see "Standalone vs. embedded").
+- `ui/JSSHStatistics.java` + `ui/StatisticsDialog.java` — **Help → Statistics**:
+  a read-only, non-modal window refreshed every second (Swing timer started in
+  `addNotify`, stopped in `removeNotify`) with JVM memory, cores and CPU share,
+  threads, `TaskUtil` task-processor/scheduler queues, and the open sessions of
+  that `MainFrame` (tabs + detached windows). Embedded, the numbers are the
+  whole JVM's, host included. **One carrier for all statistics: zoxweb-core's
+  `VMInfo`.** The generic part lives in zoxweb-core,
+  `org.zoxweb.server.util.AppStatistics`: `runtime()` is
+  `RuntimeUtil.vmSnapshot()` with every extra figure added to
+  `VMInfo.getProperties()` (`cpu_load`, `cores_in_use`, `thread_count`,
+  `uptime_millis`, the nested `task-processor` / `task-scheduler` maps), and
+  `rows(VMInfo)` turns it into an `NVPairList` of label/text `NVPair`s.
+  `JSSHStatistics` only adds JSSH's two figures (`addSessionCounts` → nested
+  `ssh` map) and registers their labels with `AppStatistics.setLabel`. The
+  window's rows and
+  `SSHClientController.statistics()` (returns that `VMInfo`, with the session
+  list under `ssh.sessions`) both read from that object only — a new figure
+  goes into the properties, never straight from the JVM into a row.
 - `ui/ConnectDialog.java` — profile editor + connect. Document-modal (blocks
   only its JSSH window, not a host application's windows). Snapshots every Swing
   field into a `SessionSpec` on the EDT; Connect is disabled while in flight;
@@ -145,7 +163,12 @@ the no-arg constructor is embedded.
   a bracketed paste; nothing is returned but "sent"), and
   `install(sessionId, text | BytesArray | InputStream, remotePath, permissions)`
   (SFTP upload to a temp name, chmod, then replace the target; parent folders
-  created). The host owns the scripts — JSSH stores none, and there is no
+  created), and `chooseDirectory(sessionId, startPath, owner)` (opens
+  `SFTPPanel.RemoteDirChooser`, the SFTP pane's folder dialog, modal over the
+  host's window on a short-lived SFTP channel of that session; the one call
+  whose future carries a value: the picked absolute path, `null` on Cancel,
+  exceptional on a missing or dead session; it lists folder names and changes
+  nothing on the server). The host owns the scripts — JSSH stores none, and there is no
   scripts UI in JSSH. One session per call; results are
   `CompletableFuture<SessionActionResult>` that always complete with a result,
   never exceptionally. The session types (`SessionInfo`, `SessionListener`,

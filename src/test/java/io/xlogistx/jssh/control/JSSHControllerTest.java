@@ -9,6 +9,8 @@ import org.zoxweb.shared.io.BytesArray;
 import org.zoxweb.shared.session.SessionActionResult;
 import org.zoxweb.shared.session.SessionInfo;
 import org.zoxweb.shared.session.SessionListener;
+import org.zoxweb.shared.data.VMInfo;
+import org.zoxweb.shared.util.NVGenericMap;
 
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
@@ -156,6 +158,16 @@ public class JSSHControllerTest {
     }
 
     @Test
+    void choosingAFolderOnAMissingSessionFailsWithTheReason() {
+        for (String id : new String[]{"nope", null}) {
+            java.util.concurrent.ExecutionException e = assertThrows(java.util.concurrent.ExecutionException.class,
+                    () -> controller.chooseDirectory(id, null, null).get(5, java.util.concurrent.TimeUnit.SECONDS));
+            assertTrue(e.getCause() instanceof IOException, String.valueOf(e.getCause()));
+            assertTrue(e.getCause().getMessage().contains("No open session"), e.getCause().getMessage());
+        }
+    }
+
+    @Test
     void runWithNothingToSendFails() throws Exception {
         JSSHController.register(info("s1", "web01"), null);
         assertFalse(await(controller.run("s1", null)).success());
@@ -223,6 +235,48 @@ public class JSSHControllerTest {
         assertEquals(22, JSSHController.portOrDefault(-1));
         assertEquals(22, JSSHController.portOrDefault(70_000));
         assertEquals(2222, JSSHController.portOrDefault(2222));
+    }
+
+    @Test
+    void statisticsCarryTheRuntimeFiguresAndTheOpenSessions() {
+        JSSHController.register(info("s1", "web01"), null);
+        JSSHController.register(info("s2", "db01"), null);
+
+        VMInfo info = controller.statistics();
+        assertEquals(Runtime.getRuntime().availableProcessors(), info.getCoreCount());
+        assertTrue(info.getUsedMemory() > 0);
+        assertTrue(info.getMaxMemory() >= info.getUsedMemory());
+        assertNotNull(info.getTimeStamp());
+
+        // Everything else is in the VMInfo's own properties
+        NVGenericMap stats = info.getProperties();
+        assertTrue((int) stats.getValue("thread_count") > 0);
+        assertNotNull(stats.get("cpu_load"));
+        assertNotNull(stats.get("cores_in_use"));
+        assertNotNull(stats.get("uptime_millis"));
+
+        NVGenericMap tasks = (NVGenericMap) stats.get("task-processor");
+        assertNotNull(tasks.get("tasks_pending"));
+        assertNotNull(tasks.get("workers_capacity"));
+        assertNotNull(((NVGenericMap) stats.get("task-scheduler")).get("pending_tasks"));
+
+        NVGenericMap ssh = (NVGenericMap) stats.get("ssh");
+        assertEquals(2, (int) ssh.getValue("sessions_open"));
+        assertEquals(0, (int) ssh.getValue("sessions_connected"), "these two have no connection");
+        NVGenericMap sessions = (NVGenericMap) ssh.get("sessions");
+        assertEquals(2, sessions.values().length);
+        NVGenericMap s2 = (NVGenericMap) sessions.get("s2");
+        assertEquals("db01", s2.getValue("host"));
+        assertEquals(22, (int) s2.getValue("port"));
+        assertEquals("root", s2.getValue("subject"));
+        assertEquals("root@db01", s2.getValue("title"));
+        assertFalse((boolean) s2.getValue("connected"));
+
+        JSSHController.unregister("s1");
+        JSSHController.unregister("s2");
+        NVGenericMap empty = (NVGenericMap) controller.statistics().getProperties().get("ssh");
+        assertEquals(0, (int) empty.getValue("sessions_open"));
+        assertNotSame(info, controller.statistics(), "a fresh object on every call");
     }
 
     @Test

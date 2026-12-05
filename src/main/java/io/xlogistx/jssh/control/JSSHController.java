@@ -2,6 +2,7 @@ package io.xlogistx.jssh.control;
 
 import io.xlogistx.jssh.JSSHMain;
 import io.xlogistx.jssh.config.JSSHConst;
+import io.xlogistx.jssh.sftp.SFTPPanel;
 import io.xlogistx.jssh.ssh.SSHConnection;
 import io.xlogistx.jssh.terminal.TerminalPanel;
 import io.xlogistx.jssh.ui.MainFrame;
@@ -11,6 +12,12 @@ import org.zoxweb.shared.io.BytesArray;
 import org.zoxweb.shared.session.SessionActionResult;
 import org.zoxweb.shared.session.SessionInfo;
 import org.zoxweb.shared.session.SessionListener;
+import org.zoxweb.server.util.AppStatistics;
+import org.zoxweb.shared.data.VMInfo;
+import org.zoxweb.shared.util.NVBoolean;
+import org.zoxweb.shared.util.NVGenericMap;
+import org.zoxweb.shared.util.NVInt;
+import io.xlogistx.jssh.ui.JSSHStatistics;
 
 import javax.swing.SwingUtilities;
 import java.io.ByteArrayInputStream;
@@ -301,6 +308,110 @@ public final class JSSHController implements SSHClientController {
     public CompletableFuture<SessionActionResult> install(String sessionId, InputStream content,
                                                           String remotePath, int permissions) {
         return install(sessionId, remotePath, permissions, content == null ? null : conn -> content);
+    }
+
+    @Override
+    public VMInfo statistics() {
+        List<Entry> open;
+        synchronized (SESSIONS) {
+            open = new ArrayList<>(SESSIONS.values());
+        }
+        NVGenericMap sessions = new NVGenericMap("sessions");
+        int connected = 0;
+        for (Entry e : open) {
+            boolean up = e.tab != null && e.tab.getConnection() != null && e.tab.getConnection().isConnected();
+            if (up) {
+                connected++;
+            }
+            NVGenericMap session = new NVGenericMap(e.info.sessionId());
+            session.add("host", e.info.host());
+            session.add(new NVInt("port", e.info.port()));
+            session.add("subject", e.info.subject());
+            session.add("title", e.info.title());
+            session.add(new NVBoolean("connected", up));
+            sessions.add(session);
+        }
+        // Everything rides on the one VMInfo: its fields, plus its properties
+        VMInfo info = AppStatistics.runtime();
+        JSSHStatistics.addSessionCounts(info, open.size(), connected).add(sessions);
+        return info;
+    }
+
+    @Override
+    public CompletableFuture<String> chooseDirectory(String sessionId, String startPath, java.awt.Window owner) {
+        CompletableFuture<String> result = new CompletableFuture<>();
+        // Opening the SFTP channel talks to the server: not on the Swing thread
+        SSHConnection.runInBackground(() -> {
+            SftpClient sftp = null;
+            try {
+                Entry entry = SESSIONS.get(sessionId);
+                SSHConnection connection = entry != null && entry.tab != null ? entry.tab.getConnection() : null;
+                if (connection == null) {
+                    throw new IOException("No open session with id '" + sessionId + "'");
+                }
+                if (!connection.isConnected()) {
+                    throw new IOException("The session is not connected");
+                }
+                sftp = connection.openSftp();
+                String start = startDirectory(sftp, startPath);
+                SftpClient client = sftp;
+                MainFrame.SessionTab tab = entry.tab;
+                SwingUtilities.invokeLater(() -> {
+                    try {
+                        java.awt.Window over = owner != null ? owner
+                                : SwingUtilities.getWindowAncestor(tab.getTerminal());
+                        SFTPPanel.RemoteDirChooser chooser = new SFTPPanel.RemoteDirChooser(over, client, start);
+                        SFTPPanel.matchTextSize(over, chooser);
+                        chooser.setVisible(true); // modal: returns when the user is done
+                        result.complete(chooser.getSelectedPath());
+                    } catch (RuntimeException e) {
+                        result.completeExceptionally(new IOException(describe(e), e));
+                    } finally {
+                        closeInBackground(client);
+                    }
+                });
+            } catch (Throwable t) {
+                closeQuietly(sftp);
+                result.completeExceptionally(t instanceof IOException ? t : new IOException(describe(t), t));
+            }
+        }, "jssh-control");
+        return result;
+    }
+
+    /**
+     * The absolute folder a chooser starts in: {@code startPath} if it is a
+     * folder on the server, otherwise the login's home folder.
+     */
+    static String startDirectory(SftpClient sftp, String startPath) throws IOException {
+        String wanted = startPath != null ? startPath.trim() : "";
+        while (wanted.startsWith("~/")) {
+            wanted = wanted.substring(2);
+        }
+        if (!wanted.isEmpty() && !wanted.equals("~")) {
+            try {
+                String path = sftp.canonicalPath(wanted);
+                if (sftp.stat(path).isDirectory()) {
+                    return path;
+                }
+            } catch (IOException missing) {
+                // fall back to the home folder
+            }
+        }
+        return sftp.canonicalPath(".");
+    }
+
+    private static void closeInBackground(SftpClient sftp) {
+        SSHConnection.runInBackground(() -> closeQuietly(sftp), "jssh-control");
+    }
+
+    private static void closeQuietly(SftpClient sftp) {
+        if (sftp != null) {
+            try {
+                sftp.close();
+            } catch (IOException | RuntimeException ignored) {
+                // the connection is gone
+            }
+        }
     }
 
     // ── internals ───────────────────────────────────────────────────────
