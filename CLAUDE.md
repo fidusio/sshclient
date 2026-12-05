@@ -105,6 +105,21 @@ mvn -o clean test-compile   # compile main + tests (the reliable offline check)
   `SSHClientController.statistics()` (returns that `VMInfo`, with the session
   list under `ssh.sessions`) both read from that object only — a new figure
   goes into the properties, never straight from the JVM into a row.
+  **Since 2026-12-05 the window is gui-audio's generic `StatisticsPanel`**
+  (`io.xlogistx.gui`, the one no-sneak uses): `StatisticsDialog` is the dialog
+  around it and builds what it shows. `reading(info, sessions)` (static, no
+  Swing) returns one `NVGenericMap`: three tiles (`NamedValue<String>`: memory
+  with its share of the limit, processor, SSH connected / open), two blocks
+  (Application = `AppStatistics.rows` minus every nested map's lines,
+  Background tasks = the two task maps) and the sessions table
+  (`sessionRow(...)`, a cell under each column's name; columns Session, Host,
+  Port, User, State, Shown in). The words are the enum
+  `StatisticsDialog.Label` (`GetNameDescriptionDisplay`), which the panel
+  finds by each entry's name. The two tables and the split pane are gone; the
+  window is 980 x 680. The colours come from gui-audio's `UITokens`: its
+  fallbacks standalone, the host's theme when embedded.
+  `JSSHStatisticsTest.theWindowsReadingIsThreeTilesTwoBlocksAndTheSessions`.
+  Needs the gui-audio jar with `StatisticsPanel` installed from io-xlogistx.
 - `ui/ConnectDialog.java` — profile editor + connect. Document-modal (blocks
   only its JSSH window, not a host application's windows). Snapshots every Swing
   field into a `SessionSpec` on the EDT; Connect is disabled while in flight;
