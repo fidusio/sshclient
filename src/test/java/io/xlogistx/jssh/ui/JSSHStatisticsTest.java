@@ -58,7 +58,7 @@ public class JSSHStatisticsTest {
     }
 
     @Test
-    void theWindowsReadingIsThreeTilesTwoBlocksAndTheSessions() {
+    void jsshAddsItsFigureAndItsSessionsAfterTheGenericPart() {
         VMInfo info = AppStatistics.runtime();
         info.setCoreCount(8);
         info.setUsedMemory(512L * 1024 * 1024);
@@ -67,24 +67,24 @@ public class JSSHStatisticsTest {
         List<NVGenericMap> sessions = new java.util.ArrayList<>();
         sessions.add(StatisticsDialog.sessionRow("root@10.0.0.5", "10.0.0.5", 22, "root", true, "Tab"));
         sessions.add(StatisticsDialog.sessionRow("admin@10.0.0.6", "10.0.0.6", 0, null, false, "Window"));
+        java.util.Set<String> labels = new java.util.HashSet<>();
+        for (StatisticsDialog.Label l : StatisticsDialog.Label.values()) labels.add(l.getName());
 
-        NVGenericMap data = StatisticsDialog.reading(info, sessions);
-        NamedValue<String> memory = data.getNV(StatisticsDialog.Label.MEMORY.getName());
+        // what the panel shows: its own generic part, then JSSH's figure, the lists, JSSH's table
+        NVGenericMap data = StatisticsPanel.reading(StatisticsDialog.add(info, sessions), labels);
+        assertEquals(java.util.Arrays.asList(StatisticsPanel.MEMORY, StatisticsPanel.PROCESSOR, StatisticsDialog.Label.SSH.getName(),
+                        StatisticsPanel.APPLICATION, StatisticsPanel.TASKS, StatisticsDialog.Label.SESSIONS.getName()),
+                java.util.Arrays.asList(data.getAllNames()));
+        NamedValue<String> memory = data.getNV(StatisticsPanel.MEMORY);
         assertEquals("512.0 MB", memory.getValue());
-        assertEquals("of 2.00 GB allowed", memory.getProperties().getValue(StatisticsPanel.NOTE));
-        assertEquals(0.25, memory.getProperties().<Double>getValue(StatisticsPanel.SHARE), 0.001);
         NamedValue<String> ssh = data.getNV(StatisticsDialog.Label.SSH.getName());
         assertEquals("1", ssh.getValue(), "connected");
         assertEquals("2 open", ssh.getProperties().getValue(StatisticsPanel.NOTE));
 
-        NVGenericMap application = data.getNV(StatisticsDialog.Label.APPLICATION.getName());
+        NVGenericMap application = data.getNV(StatisticsPanel.APPLICATION);
         assertNotNull(application.get("Memory in use"));
-        assertNotNull(application.get("Threads"));
-        assertNull(application.get("Task workers"), "a nested map's line is not repeated in the application block");
-        assertNull(application.get("SSH connections open"), "the SSH figures are the tile");
-        NVGenericMap tasks = data.getNV(StatisticsDialog.Label.TASKS.getName());
-        assertNotNull(tasks.get("Task workers"));
-        assertNotNull(tasks.get("Scheduled tasks waiting"));
+        assertNull(application.get("SSH connections open"), "the SSH figures are the big figure, not lines");
+        for (String name : application.getAllNames()) assertFalse(name.toLowerCase().contains("jssh"), name);
 
         NamedValue<NVGenericMapList> table = data.getNV(StatisticsDialog.Label.SESSIONS.getName());
         assertEquals(java.util.Arrays.asList("session", "host", "port", "user", "state", "shown"),
@@ -98,10 +98,7 @@ public class JSSHStatisticsTest {
         assertEquals("Disconnected", rows.get(1).getValue("state"));
         assertEquals("Window", rows.get(1).getValue("shown"));
 
-        // every entry and column of the reading has its words
-        java.util.Set<String> labels = new java.util.HashSet<>();
-        for (StatisticsDialog.Label l : StatisticsDialog.Label.values()) labels.add(l.getName());
-        for (GetNameValue<?> entry : data.values()) assertTrue(labels.contains(entry.getName()), entry.getName());
+        // everything JSSH added has its words
         assertTrue(labels.containsAll(table.getProperties().<List<String>>getValue(StatisticsPanel.COLUMNS)));
         assertTrue(labels.contains(table.getName() + StatisticsPanel.EMPTY));
     }

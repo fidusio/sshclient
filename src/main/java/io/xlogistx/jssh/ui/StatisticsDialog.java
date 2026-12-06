@@ -10,10 +10,7 @@ import org.zoxweb.shared.util.NVGenericMap;
 import javax.swing.*;
 import java.awt.*;
 import java.util.ArrayList;
-import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
-import java.util.Set;
 import java.util.function.Supplier;
 
 /**
@@ -23,23 +20,19 @@ import java.util.function.Supplier;
  * second while it is showing. Not modal, so it can stay open next to the
  * terminals. Nothing in it can be edited or acted on.
  * <p>
- * The window is gui-audio's generic {@link StatisticsPanel}: this class only
- * builds the reading it shows ({@link #reading}), one {@link NVGenericMap} of
- * three tiles (memory, processor, SSH connections), two blocks (the
- * application, the background tasks) and the table of sessions, and names
- * them with {@link Label}.
+ * The window is gui-audio's generic {@link StatisticsPanel}, which draws the
+ * generic part by itself from the {@link VMInfo}: memory, processor, the
+ * Application and Background tasks lists. This class only adds what is
+ * JSSH's own to that object's properties ({@link #add}): the SSH connections
+ * figure and the table of sessions, named with {@link Label}.
  */
 final class StatisticsDialog extends JDialog {
 
-    /** The words of the window, found by the panel under each entry's name. */
+    /** The words of what JSSH adds to the window, found by the panel under each entry's name. */
     enum Label implements GetNameDescriptionDisplay {
-        PAGE("jssh.statistics", "Statistics", "What JSSH is using right now. Read every second."),
-        PAGE_EMBEDDED("jssh.statistics.embedded", "Statistics", "Shared with the program JSSH runs in. Read every second."),
-        MEMORY("jssh.statistics.memory", "Memory in use", "Memory the application holds, against the most it may take"),
-        PROCESSOR("jssh.statistics.processor", "Processor", "How much of this machine's processor the application is using"),
+        PAGE("jssh.statistics", "Statistics", "What JSSH is using right now."),
+        PAGE_EMBEDDED("jssh.statistics.embedded", "Statistics", "Shared with the program JSSH runs in."),
         SSH("jssh.statistics.ssh", "SSH connections", "Sessions that are connected right now"),
-        APPLICATION("jssh.statistics.application", "Application", "Memory, processor and threads of the whole program"),
-        TASKS("jssh.statistics.tasks", "Background tasks", "The queues the application runs its background work on"),
         SESSIONS("jssh.statistics.sessions", "Open SSH connections", "The sessions open in JSSH; read-only"),
         SESSIONS_NONE("jssh.statistics.sessions.empty", "none", "No session is open"),
         COL_SESSION("session", "Session", "Column"),
@@ -74,7 +67,6 @@ final class StatisticsDialog extends JDialog {
     }
 
     private static final Label[] COLUMNS = {Label.COL_SESSION, Label.COL_HOST, Label.COL_PORT, Label.COL_USER, Label.COL_STATE, Label.COL_SHOWN};
-    private static final String TASK_PROCESSOR = "task-processor", TASK_SCHEDULER = "task-scheduler";
 
     private final Supplier<List<MainFrame.SessionTab>> tabbed;
     private final Supplier<List<MainFrame.SessionTab>> detached;
@@ -104,8 +96,8 @@ final class StatisticsDialog extends JDialog {
         setLocationRelativeTo(owner);
     }
 
-    /** One reading of this frame: the application figures now, and its sessions. */
-    private NVGenericMap read() {
+    /** The snapshot now, with this frame's SSH figure and sessions added. */
+    private VMInfo read() {
         List<NVGenericMap> rows = new ArrayList<>();
         int connected = 0;
         for (MainFrame.SessionTab tab : tabbed.get()) {
@@ -117,7 +109,7 @@ final class StatisticsDialog extends JDialog {
         // One VMInfo carries every figure; the window is read back from it
         VMInfo info = AppStatistics.runtime();
         JSSHStatistics.addSessionCounts(info, rows.size(), connected);
-        return reading(info, rows);
+        return add(info, rows);
     }
 
     /** Adds the session's line; @return 1 if the session is connected, else 0 */
@@ -140,60 +132,24 @@ final class StatisticsDialog extends JDialog {
     }
 
     /**
-     * What the window shows, worked out from one snapshot: {@code info} is
-     * {@link AppStatistics#runtime()} with JSSH's {@code ssh} map added, and
-     * {@code sessions} the lines of {@link #sessionRow}. No Swing, no clock.
+     * Adds JSSH's own to the snapshot's properties, for the panel to show after
+     * the generic part: the SSH connections figure (read from the {@code ssh}
+     * map of {@link JSSHStatistics#addSessionCounts}) and the sessions table,
+     * {@code sessions} being the lines of {@link #sessionRow}. No Swing, no clock.
+     *
+     * @return {@code info}
      */
-    static NVGenericMap reading(VMInfo info, List<NVGenericMap> sessions) {
-        NVGenericMap data = new NVGenericMap(Label.PAGE.getName());
-
-        long used = info.getUsedMemory(), max = info.getMaxMemory();
-        boolean limited = max > 0 && max != Long.MAX_VALUE;
-        data.add(StatisticsPanel.tile(Label.MEMORY.getName(), AppStatistics.formatBytes(used),
-                limited ? "of " + AppStatistics.formatBytes(max) + " allowed" : "no limit set",
-                limited ? Math.max(0, Math.min(1, (double) used / max)) : -1));
-
-        Object raw = info.getProperties().getValue(AppStatistics.CPU_LOAD);
-        double load = raw instanceof Number ? ((Number) raw).doubleValue() : -1;
-        int cores = info.getCoreCount();
-        if (load < 0 || Double.isNaN(load)) {
-            data.add(StatisticsPanel.tile(Label.PROCESSOR.getName(), "Not available", cores + " cores", -1));
-        } else {
-            load = Math.min(1, load);
-            data.add(StatisticsPanel.tile(Label.PROCESSOR.getName(), Math.round(load * 100) + "%",
-                    String.format(Locale.ROOT, "%.1f of %d cores", load * cores, cores), load));
-        }
-
+    static VMInfo add(VMInfo info, List<NVGenericMap> sessions) {
         GetNameValue<?> sshEntry = info.getProperties().get(JSSHStatistics.SSH);
         NVGenericMap ssh = sshEntry instanceof NVGenericMap ? (NVGenericMap) sshEntry : null;
         int open = ssh == null ? 0 : ssh.getValueAsInt(JSSHStatistics.SESSIONS_OPEN, 0);
         int connected = ssh == null ? 0 : ssh.getValueAsInt(JSSHStatistics.SESSIONS_CONNECTED, 0);
-        data.add(StatisticsPanel.tile(Label.SSH.getName(), String.valueOf(connected), open + " open", -1));
-
-        // the application block is every line that belongs to no nested map, so a
-        // figure added to the snapshot later shows without a change here
-        NVGenericMap tasks = new NVGenericMap(Label.TASKS.getName());
-        Set<String> nested = new HashSet<>();
-        for (GetNameValue<?> p : info.getProperties().values()) {
-            if (!(p instanceof NVGenericMap)) continue;
-            NVGenericMap m = (NVGenericMap) p;
-            boolean task = TASK_PROCESSOR.equals(m.getName()) || TASK_SCHEDULER.equals(m.getName());
-            for (GetNameValue<String> r : AppStatistics.rowsOf(m)) {
-                nested.add(r.getName());
-                if (task) tasks.add(r);
-            }
-        }
-        NVGenericMap application = new NVGenericMap(Label.APPLICATION.getName());
-        for (GetNameValue<String> r : AppStatistics.rows(info)) {
-            if (!nested.contains(r.getName())) application.add(r);
-        }
-        data.add(application);
-        data.add(tasks);
+        info.getProperties().add(StatisticsPanel.tile(Label.SSH.getName(), String.valueOf(connected), open + " open", -1));
 
         List<String> columns = new ArrayList<>();
         for (Label c : COLUMNS) columns.add(c.getName());
-        data.add(StatisticsPanel.table(Label.SESSIONS.getName(), columns, sessions));
-        return data;
+        info.getProperties().add(StatisticsPanel.table(Label.SESSIONS.getName(), columns, sessions));
+        return info;
     }
 
     private static String text(String value) {

@@ -88,7 +88,8 @@ mvn -o clean test-compile   # compile main + tests (the reliable offline check)
 - `ui/JSSHFontSize.java` — the control text size of JSSH's windows; one per
   `MainFrame` (see "Standalone vs. embedded").
 - `ui/JSSHStatistics.java` + `ui/StatisticsDialog.java` — **Help → Statistics**:
-  a read-only, non-modal window refreshed every second (Swing timer started in
+  a read-only, non-modal window refreshed every second, or every 3, 5 or 10
+  (the panel's box, 2026-12-05; Swing timer started in
   `addNotify`, stopped in `removeNotify`) with JVM memory, cores and CPU share,
   threads, `TaskUtil` task-processor/scheduler queues, and the open sessions of
   that `MainFrame` (tabs + detached windows). Embedded, the numbers are the
@@ -106,19 +107,22 @@ mvn -o clean test-compile   # compile main + tests (the reliable offline check)
   list under `ssh.sessions`) both read from that object only — a new figure
   goes into the properties, never straight from the JVM into a row.
   **Since 2026-12-05 the window is gui-audio's generic `StatisticsPanel`**
-  (`io.xlogistx.gui`, the one no-sneak uses): `StatisticsDialog` is the dialog
-  around it and builds what it shows. `reading(info, sessions)` (static, no
-  Swing) returns one `NVGenericMap`: three tiles (`NamedValue<String>`: memory
-  with its share of the limit, processor, SSH connected / open), two blocks
-  (Application = `AppStatistics.rows` minus every nested map's lines,
-  Background tasks = the two task maps) and the sessions table
+  (`io.xlogistx.gui`, the one no-sneak uses). The panel draws the generic part
+  by itself from the `VMInfo`: memory and processor as big figures, the
+  Application and Background tasks lists. `StatisticsDialog` is the dialog
+  around it and **only adds what is JSSH's own to the object's properties**:
+  `add(info, sessions)` (static, no Swing) puts in the SSH connections figure
+  (a `NamedValue<String>`, read from the `ssh` map) and the sessions table
   (`sessionRow(...)`, a cell under each column's name; columns Session, Host,
-  Port, User, State, Shown in). The words are the enum
-  `StatisticsDialog.Label` (`GetNameDescriptionDisplay`), which the panel
-  finds by each entry's name. The two tables and the split pane are gone; the
-  window is 980 x 680. The colours come from gui-audio's `UITokens`: its
-  fallbacks standalone, the host's theme when embedded.
-  `JSSHStatisticsTest.theWindowsReadingIsThreeTilesTwoBlocksAndTheSessions`.
+  Port, User, State, Shown in). The words of those are the enum
+  `StatisticsDialog.Label` (`GetNameDescriptionDisplay`), found by the panel
+  under each entry's name. The `ssh` map itself has no label, so it is not
+  shown as a list. The two tables and the split pane are gone; the window is
+  980 x 680. The colours come from gui-audio's `UITokens`: its fallbacks
+  standalone, the host's theme when embedded.
+  `JSSHStatisticsTest.jsshAddsItsFigureAndItsSessionsAfterTheGenericPart`.
+  The panel's *Refresh every* box (1, 3, 5 or 10 seconds) sets how often the
+  figures are read; JSSH does not remember the pick, it starts at 1 second.
   Needs the gui-audio jar with `StatisticsPanel` installed from io-xlogistx.
 - `ui/ConnectDialog.java` — profile editor + connect. Document-modal (blocks
   only its JSSH window, not a host application's windows). Snapshots every Swing
