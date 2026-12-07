@@ -788,11 +788,10 @@ public class ConnectDialog extends JDialog {
         // Abort an in-flight connect instead of letting it run to its timeout:
         // closing the client fails the pending connect/auth on the connect
         // thread, which then reports (silently, since cancelled) and cleans up.
+        // A short task, so it goes to the shared task processor like every other close.
         SSHConnection conn = inFlightConn;
         if (conn != null) {
-            Thread abort = new Thread(conn::close, "jssh-connect-abort");
-            abort.setDaemon(true);
-            abort.start();
+            conn.closeAsync();
         }
         dispose();
     }

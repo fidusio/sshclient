@@ -5,6 +5,7 @@ import io.xlogistx.jssh.ssh.SSHConnection;
 import org.apache.sshd.sftp.client.SftpClient;
 import org.apache.sshd.sftp.client.SftpClient.DirEntry;
 import org.apache.sshd.sftp.client.SftpClient.Attributes;
+import org.zoxweb.shared.io.SharedIOUtil;
 
 import javax.swing.*;
 import java.awt.*;
@@ -119,7 +120,7 @@ public class SFTPPanel extends JPanel {
                 }
                 if (closed) {
                     // Closed while connecting - release the channel we just opened
-                    try { client.close(); } catch (IOException ignored) { }
+                    SharedIOUtil.close(client);
                     return;
                 }
                 sftpClient = client;
@@ -1121,9 +1122,8 @@ public class SFTPPanel extends JPanel {
             // Closing the channel talks to the server; this is called from the
             // Swing thread (window close), so do it in the background
             SSHConnection.runInBackground(() -> {
-                try {
-                    client.close();
-                } catch (IOException e) { }
+                SharedIOUtil.close(client);
+
             }, "jssh-sftp-close");
         }
     }

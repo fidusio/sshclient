@@ -6,6 +6,7 @@ import org.apache.sshd.common.SshConstants;
 import org.apache.sshd.common.channel.ChannelOutputStream;
 import org.apache.sshd.common.util.buffer.Buffer;
 import org.apache.sshd.server.channel.AbstractServerChannel;
+import org.zoxweb.shared.io.SharedIOUtil;
 
 import java.io.Closeable;
 import java.io.IOException;
@@ -81,7 +82,7 @@ public class X11ClientChannel extends AbstractServerChannel {
             toPeer = new ChannelOutputStream(this, getRemoteWindow(), log, SshConstants.SSH_MSG_CHANNEL_DATA, true);
 
             // Ensure the local X server connection is closed whenever the SSH channel closes
-            addCloseFutureListener(future -> closeConnection());
+            addCloseFutureListener(future -> SharedIOUtil.close(connection));
 
             Thread pump = new Thread(this::pumpXServerToPeer, "x11-forward-" + getChannelId());
             pump.setDaemon(true);
@@ -191,12 +192,7 @@ public class X11ClientChannel extends AbstractServerChannel {
         } catch (IOException e) {
             // X server closed or error - fall through to channel close
         } finally {
-            try {
-                if (toPeer != null) {
-                    toPeer.close();
-                }
-            } catch (IOException ignore) {
-            }
+            SharedIOUtil.close(toPeer);
             close(false);
         }
     }
@@ -234,15 +230,6 @@ public class X11ClientChannel extends AbstractServerChannel {
             if (log.isDebugEnabled()) {
                 log.debug("[X11] shutdownOutput to local X server failed: {}", e.getMessage());
             }
-        }
-    }
-
-    private void closeConnection() {
-        try {
-            if (connection != null) {
-                connection.close();
-            }
-        } catch (IOException ignore) {
         }
     }
 }

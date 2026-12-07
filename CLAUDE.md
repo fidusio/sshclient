@@ -224,6 +224,32 @@ the no-arg constructor is embedded.
   on MINA: from the EDT use `SSHConnection.closeAsync()` / `disconnectAsync()`
   (and `SSHConnection.runInBackground` for other cleanup such as the SFTP
   channel), not `close()` / `disconnect()`.
+- **Which thread runs what (the maintainer's rule, 2026-12-06):** `TaskUtil` is for
+  **short tasks that end** (under about 45 to 60 seconds, with a deterministic
+  outcome): a connect or a close on the I/O side, incoming data, a script written
+  to a shell, a file written over SFTP. The worker is released and reused. Work
+  that lasts **for the life of a session or of the application gets a regular
+  dedicated thread**, never a pool worker: the shell reader (`jssh-shell-reader`,
+  one per session, blocked on a read) and the X11 pump (`x11-forward-N`). A GUI
+  action that waits for a result uses a `SwingWorker` (`MainFrame.openSession`,
+  every SFTP call, key generation). As audited that day:
+  - *On `TaskUtil`:* MINA's I/O and timers; every close (`closeAsync`,
+    `disconnectAsync`, the SFTP channel); the controller's Run, Install and
+    Install in folder; and, since that day, the Connect dialog's abort on Cancel
+    (`closeAsync()`; it was a `jssh-connect-abort` thread).
+  - *Left on its own thread on purpose:* the Connect dialog's `jssh-connect`
+    thread. It is the caller waiting for the result, and it can wait on the host
+    key question with no time limit, so it does not fit the pool.
+  - *On the event thread:* typed and pasted keys are written to the shell's
+    stream by the terminal's key handlers.
+- **Quiet closes use zoxweb's `SharedIOUtil.close`** (2026-12-06), not a
+  hand-written try / close / catch. It has two forms, picked by the argument
+  count: with **two or more** arguments, or one cast to `AutoCloseable`, it is
+  `close(AutoCloseable...)`, which swallows every exception; with **one
+  `Closeable`** it is `close(Closeable)`, which catches only `IOException` and
+  returns it. Where a `RuntimeException` must not escape, cast:
+  `JSSHController.closeQuietly` does, because its caller completes a future
+  right after the close.
 - **Credentials:** passwords/passphrases are held as `char[]` and wiped on
   session close; convert to `String` only at the MINA auth call, and remove the
   identity from the session afterwards. Don't reintroduce long-lived `String`

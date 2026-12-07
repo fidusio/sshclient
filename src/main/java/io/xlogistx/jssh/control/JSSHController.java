@@ -5,31 +5,28 @@ import io.xlogistx.jssh.config.JSSHConst;
 import io.xlogistx.jssh.sftp.SFTPPanel;
 import io.xlogistx.jssh.ssh.SSHConnection;
 import io.xlogistx.jssh.terminal.TerminalPanel;
+import io.xlogistx.jssh.ui.JSSHStatistics;
 import io.xlogistx.jssh.ui.MainFrame;
 import io.xlogistx.jssh.ui.SessionObserver;
 import org.apache.sshd.sftp.client.SftpClient;
+import org.zoxweb.server.util.AppStatistics;
+import org.zoxweb.shared.data.VMInfo;
 import org.zoxweb.shared.io.BytesArray;
+import org.zoxweb.shared.io.SharedIOUtil;
 import org.zoxweb.shared.session.SessionActionResult;
 import org.zoxweb.shared.session.SessionInfo;
 import org.zoxweb.shared.session.SessionListener;
-import org.zoxweb.server.util.AppStatistics;
-import org.zoxweb.shared.data.VMInfo;
 import org.zoxweb.shared.util.NVBoolean;
 import org.zoxweb.shared.util.NVGenericMap;
 import org.zoxweb.shared.util.NVInt;
-import io.xlogistx.jssh.ui.JSSHStatistics;
 
-import javax.swing.SwingUtilities;
+import javax.swing.*;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.nio.charset.StandardCharsets;
-import java.util.ArrayList;
-import java.util.Collections;
-import java.util.LinkedHashMap;
-import java.util.List;
-import java.util.Map;
+import java.util.*;
 import java.util.concurrent.Callable;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
@@ -405,13 +402,10 @@ public final class JSSHController implements SSHClientController {
     }
 
     private static void closeQuietly(SftpClient sftp) {
-        if (sftp != null) {
-            try {
-                sftp.close();
-            } catch (IOException | RuntimeException ignored) {
-                // the connection is gone
-            }
-        }
+        // The cast picks close(AutoCloseable...), which swallows every exception;
+        // close(Closeable) lets a RuntimeException through, and a caller of this
+        // method must still complete its future after the close
+        SharedIOUtil.close((AutoCloseable) sftp);
     }
 
     // ── internals ───────────────────────────────────────────────────────

@@ -5,17 +5,21 @@ import org.apache.sshd.client.SshClient;
 import org.apache.sshd.client.channel.ChannelShell;
 import org.apache.sshd.client.future.ConnectFuture;
 import org.apache.sshd.client.session.ClientSession;
+import org.apache.sshd.common.forward.DefaultForwarderFactory;
+import org.apache.sshd.common.session.Session;
 import org.apache.sshd.common.session.SessionHeartbeatController;
+import org.apache.sshd.common.session.SessionListener;
 import org.apache.sshd.common.util.net.SshdSocketAddress;
+import org.apache.sshd.core.CoreModuleProperties;
 import org.apache.sshd.sftp.client.SftpClient;
 import org.apache.sshd.sftp.client.SftpClientFactory;
-import org.apache.sshd.common.forward.DefaultForwarderFactory;
+import org.zoxweb.server.task.TaskUtil;
+import org.zoxweb.shared.io.SharedIOUtil;
 
-import org.apache.sshd.common.session.Session;
-import org.apache.sshd.common.session.SessionListener;
-import org.apache.sshd.core.CoreModuleProperties;
-
-import java.io.*;
+import java.io.ByteArrayInputStream;
+import java.io.File;
+import java.io.IOException;
+import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -57,10 +61,10 @@ public class SSHConnection {
 
             // Shared application executors instead of MINA's per-client pools
             final java.util.concurrent.ExecutorService ioExecutor =
-                    org.zoxweb.server.task.TaskUtil.defaultTaskProcessor();
+                    TaskUtil.defaultTaskProcessor();
             c.setIoServiceFactoryFactory(new org.apache.sshd.common.io.nio2.Nio2ServiceFactoryFactory(
                     () -> new org.apache.sshd.common.util.threads.NoCloseExecutor(ioExecutor)));
-            c.setScheduledExecutorService(org.zoxweb.server.task.TaskUtil.defaultTaskScheduler(), false);
+            c.setScheduledExecutorService(TaskUtil.defaultTaskScheduler(), false);
 
             // Configure keep-alive at client level
             // Send heartbeat every 15 seconds to keep connection alive
@@ -809,19 +813,21 @@ public class SSHConnection {
         boolean wasConnected = connected;
         connected = false;
 
-        try {
-            if (shellChannel != null) {
-                shellChannel.close();
-            }
-        } catch (IOException e) {
-        }
 
-        try {
-            if (session != null) {
-                session.close();
-            }
-        } catch (IOException e) {
-        }
+        SharedIOUtil.close(shellChannel, session);
+//        try {
+//            if (shellChannel != null) {
+//                shellChannel.close();
+//            }
+//        } catch (IOException e) {
+//        }
+//
+//        try {
+//            if (session != null) {
+//                session.close();
+//            }
+//        } catch (IOException e) {
+//        }
 
         if (wasConnected) {
             notifyDisconnected("Disconnected");
@@ -868,7 +874,7 @@ public class SSHConnection {
      */
     public static void runInBackground(Runnable task, String name) {
         try {
-            org.zoxweb.server.task.TaskUtil.defaultTaskProcessor().execute(task);
+            TaskUtil.defaultTaskProcessor().execute(task);
         } catch (RuntimeException e) {
             // Task processor unavailable (e.g. shut down by the host) - still close
             Thread t = new Thread(task, name);
