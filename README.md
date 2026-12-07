@@ -78,13 +78,13 @@ The parent POM skips tests globally; this module re-enables them via
 
 ```bash
 # GUI mode
-java -jar jssh.jar
+java -jar jar-loader.java -jar jssh.jar
 
 # Quick connect
-java -jar jssh.jar user@hostname
+java -jar jar-loader.java -jar jssh.jar user@hostname
 
 # With port
-java -jar jssh.jar user@hostname:2222
+java -jar jar-loader.java -jar jssh.jar user@hostname:2222
 ```
 
 ## Usage
